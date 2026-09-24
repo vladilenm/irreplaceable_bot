@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { PgMaterialRequestRepository, type MaterialRequestRepository } from './materials.repository.js';
 import {
   PgJobStateRepository,
   type JobStateRepository,
@@ -29,6 +30,7 @@ import {
 } from './digest-source.repository.js';
 
 export interface CorePersistence {
+  materials?: MaterialRequestRepository;
   jobs: JobStateRepository;
   messages: MessageRepository;
   publications: ScheduledPublicationRepository;
@@ -43,6 +45,7 @@ export interface Persistence extends CorePersistence {
 
 export function createPersistence(pool: Pool): Persistence {
   return {
+    materials: new PgMaterialRequestRepository(pool),
     jobs: new PgJobStateRepository(pool),
     messages: new PgMessageRepository(pool),
     publications: new PgScheduledPublicationRepository(pool),

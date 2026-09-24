@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     registerPrivateRequestCommand: vi.fn((_bot: unknown, _options: unknown) =>
       order.push('private-request')),
     registerRequestHandlers: vi.fn(() => order.push('request')),
+    registerMaterialHandlers: vi.fn(() => order.push('materials')),
   };
 });
 
@@ -22,6 +23,7 @@ vi.mock('./private-request-command.js', () => ({
   registerPrivateRequestCommand: mocks.registerPrivateRequestCommand,
 }));
 vi.mock('./requests.js', () => ({ registerRequestHandlers: mocks.registerRequestHandlers }));
+vi.mock('./materials.handler.js', () => ({ registerMaterialHandlers: mocks.registerMaterialHandlers }));
 vi.mock('./config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./config.js')>();
   return {
@@ -32,6 +34,20 @@ vi.mock('./config.js', async (importOriginal) => {
 
 import { createBot } from './bot.js';
 import { config } from './config.js';
+
+it('registers configured material search before terminal capture', () => {
+  const previous = config.materials;
+  const materials = {reserve: vi.fn()};
+  try {
+    config.materials = {url:'https://club.test/api/bot/materials',token:'test-only-materials-service-token-123456'};
+    mocks.order.length = 0;
+    createBot({persistence:{jobs,messages,publications,materials}});
+    expect(mocks.order).toEqual(['materials','capture']);
+    expect(mocks.registerMaterialHandlers).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({repository:materials,source:config.materials}));
+  } finally {
+    config.materials = previous;
+  }
+});
 
 const adminId = 101;
 type StatusRuntime = {

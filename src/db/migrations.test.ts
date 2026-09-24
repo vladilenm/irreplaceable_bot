@@ -28,6 +28,7 @@ describe('runMigrations', () => {
     `);
     expect(tables.rows.map((row) => row.table_name)).toEqual([
       'job_state',
+      'material_requests',
       'member_embeddings',
       'member_index_state',
       'member_requests',
@@ -123,8 +124,19 @@ describe('runMigrations', () => {
       )
     `);
 
+    expect(await runMigrations(pool, POSTGRES_MIGRATIONS.slice(0, 4))).toBe(1);
+    expect(await runMigrations(pool, POSTGRES_MIGRATIONS.slice(0, 4))).toBe(0);
     expect(await runMigrations(pool)).toBe(1);
     expect(await runMigrations(pool)).toBe(0);
+
+    const materialRequests = await pool.query<{ present: string | null }>(
+      "SELECT to_regclass('public.material_requests')::text AS present",
+    );
+    expect(materialRequests.rows[0]?.present).toBe('material_requests');
+    const versions = await pool.query<{ version: number }>(
+      'SELECT version FROM schema_migrations ORDER BY version',
+    );
+    expect(versions.rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5]);
 
     const existing = await pool.query<{
       message_format: string;

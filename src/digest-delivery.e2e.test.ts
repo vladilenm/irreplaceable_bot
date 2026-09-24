@@ -10,15 +10,17 @@ import { sendRichMessageOnce } from './telegram.js';
 
 const pool = createTestPool();
 const digestId = '11111111-1111-4111-8111-111111111111';
-const now = new Date('2026-08-31T12:00:00.000Z');
+// PostgreSQL uses its real clock for created_at; keep the fixture expiry in the future.
+const publicationDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+const now = new Date(`${publicationDate}T12:00:00.000Z`);
 
 function makeDigest(): PublishedDigestV3 {
   return {
     schemaVersion: 3,
     digestId,
     topic: { id: 'ai', title: 'AI Radar', language: 'ru', timezone: 'Europe/Moscow' },
-    publicationDate: '2026-08-31',
-    generatedAt: '2026-08-31T06:00:00.000Z',
+    publicationDate,
+    generatedAt: `${publicationDate}T06:00:00.000Z`,
     status: 'complete',
     selectionMode: 'standard',
     sourceStats: {
@@ -42,7 +44,7 @@ function makeDigest(): PublishedDigestV3 {
         tags: [{ id: 'agents', label: 'AI-агенты' }],
         entities: [],
         sources: [{ url: 'https://example.com/main', label: 'Primary', role: 'primary' }],
-        publishedAt: '2026-08-31T05:00:00.000Z',
+        publishedAt: `${publicationDate}T05:00:00.000Z`,
       }],
       radar: [{
         eventId: 'event-radar',
@@ -60,7 +62,7 @@ function makeDigest(): PublishedDigestV3 {
         tags: [],
         entities: [],
         sources: [{ url: 'https://example.com/radar', label: 'Radar', role: 'discovery' }],
-        publishedAt: '2026-08-31T05:30:00.000Z',
+        publishedAt: `${publicationDate}T05:30:00.000Z`,
       }],
       focus: [],
     },

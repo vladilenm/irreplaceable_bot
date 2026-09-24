@@ -26,6 +26,17 @@ export const RUNTIME_DEFAULTS = Object.freeze({
     deliveryLeaseMs: 5 * 60_000,
     digestPollIntervalMs: 30_000,
   }),
+  materials: Object.freeze({
+    userDailyLimit: 6,
+    chatDailyLimit: 40,
+    maxQueryCharacters: 1500,
+    maxCatalogueBytes: 128 * 1024,
+    maxCards: 200,
+    sourceTimeoutMs: 10_000,
+    aiTimeoutMs: 30_000,
+    maxOutputTokens: 300,
+    maxMessageAgeSeconds: 5 * 60,
+  }),
   matching: Object.freeze({
     concurrency: 2,
     queueLimit: 50,

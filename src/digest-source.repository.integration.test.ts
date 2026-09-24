@@ -106,9 +106,12 @@ describe('PgDigestSourceRepository', () => {
   });
 
   it('omits an origin already imported into the bot-owned outbox', async () => {
+    // Unlike the read-only fixtures, the outbox expiry must exceed PostgreSQL now().
+    const publicationDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     const document = makeDigest(
       '11111111-1111-4111-8111-111111111111',
-      '2026-08-31T06:00:00.000Z',
+      `${publicationDate}T06:00:00.000Z`,
+      publicationDate,
     );
     await insertIssue(document);
     await new PgScheduledPublicationRepository(pool).enqueue({
@@ -120,10 +123,10 @@ describe('PgDigestSourceRepository', () => {
       threadId: 77,
       chunks: ['<h1>Digest</h1>'],
       itemCount: 1,
-      nextAttemptAt: new Date('2026-08-31T12:00:00.000Z'),
-      expiresAt: new Date('2026-08-31T21:00:00.000Z'),
+      nextAttemptAt: new Date(`${publicationDate}T12:00:00.000Z`),
+      expiresAt: new Date(`${publicationDate}T21:00:00.000Z`),
     });
 
-    await expect(repository.listForDelivery('2026-08-31', 20)).resolves.toEqual([]);
+    await expect(repository.listForDelivery(publicationDate, 20)).resolves.toEqual([]);
   });
 });

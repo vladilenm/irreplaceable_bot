@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { logger, errMsg } from './logger.js';
 import { registerCaptureHandlers } from './capture.js';
 import { registerRequestHandlers } from './requests.js';
+import { registerMaterialHandlers } from './materials.handler.js';
 import { registerPrivateRequestCommand } from './private-request-command.js';
 import type { RequestMatchingRuntime } from './request.runtime.js';
 import type { CorePersistence } from './persistence.js';
@@ -67,6 +68,7 @@ export function createBot(options: CreateBotOptions): Bot {
   logger.info({ userId: ctx.from?.id }, '/start command received');
   await ctx.reply(
     '👋 Привет! Я бот Клуба Незаменимых.\n\n' +
+    (config.materials ? '📚 Помогу найти материал на платформе. Напиши в топике клуба: «Незаменимый, как опубликовать своё приложение?»\n\n' : '') +
     '🗞 Я доставляю готовый выпуск Topic Digest в клубный AI-топик ' +
     'и помогаю находить участников по точному хэштегу #запрос.\n\n' +
     'Система > Навык',
@@ -192,7 +194,17 @@ export function createBot(options: CreateBotOptions): Bot {
   if (options.requestMatching) {
     registerRequestHandlers(bot, options.requestMatching.handlerOptions);
   }
-  // Capture is terminal middleware, so commands and member requests precede it.
+  if (config.materials) {
+    if (!options.persistence.materials) throw new Error('Material request repository is required');
+    registerMaterialHandlers(bot, {
+      targetChatId: config.targetChatId,
+      trackedThreadIds: new Set(config.trackedThreadIds),
+      repository: options.persistence.materials,
+      source: config.materials,
+      ai: { apiKey: config.aiApiKey, model: config.aiModel, baseUrl: config.aiBaseUrl },
+    });
+  }
+  // Capture is terminal middleware, so commands and searches precede it.
   registerCaptureHandlers(bot, {
     targetChatId: config.targetChatId,
     trackedThreadIds: new Set(config.trackedThreadIds),

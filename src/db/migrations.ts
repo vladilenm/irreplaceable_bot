@@ -184,6 +184,22 @@ export const POSTGRES_MIGRATIONS: readonly PostgresMigration[] = [
         WHERE origin_digest_id IS NOT NULL;
     `,
   },
+  {
+    version: 5,
+    description: 'Reserve material requests and persistent daily allowance',
+    sql: `
+      CREATE TABLE material_requests (
+        chat_id bigint NOT NULL,
+        tg_message_id bigint NOT NULL,
+        author_id bigint NOT NULL,
+        day date NOT NULL,
+        created_at timestamptz NOT NULL,
+        PRIMARY KEY(chat_id, tg_message_id)
+      );
+      CREATE INDEX idx_material_requests_day ON material_requests(chat_id, day, author_id);
+      CREATE INDEX idx_material_requests_created ON material_requests(created_at);
+    `,
+  },
 ];
 
 const CREATE_MIGRATION_TABLE_SQL = `

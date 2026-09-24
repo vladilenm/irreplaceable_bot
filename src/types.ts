@@ -1,3 +1,5 @@
+import type { MaterialsConfig } from './materials.js';
+
 export interface RequestMatchingConfig {
   embeddingApiKey: string;
   embeddingBaseUrl: string;
@@ -51,6 +53,7 @@ export interface BotConfig {
   privateTestAdminId: number | null;
   requestMatching: RequestMatchingConfig;
   telegramProxy: TelegramProxyConfig | null;
+  materials: MaterialsConfig | null;
 }
 
 export interface CapturedMessage {

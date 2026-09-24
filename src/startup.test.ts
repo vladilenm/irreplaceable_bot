@@ -57,7 +57,7 @@ describe('PostgreSQL deployment files', () => {
     await expect(access(new URL('../config/feeds.json', import.meta.url))).rejects.toThrow();
   });
 
-  it('injects eight required and two optional App Platform environment variables', async () => {
+  it('injects eight required and four optional App Platform environment variables', async () => {
     const [compose, dockerfile, env] = await Promise.all([
       readFile(new URL('../docker-compose.yml', import.meta.url), 'utf8'),
       readFile(new URL('../Dockerfile', import.meta.url), 'utf8'),
@@ -77,6 +77,8 @@ describe('PostgreSQL deployment files', () => {
       'DIGEST_IMPORT_ENABLED',
       'TELEGRAM_PROXY_VLESS_URL',
       'PRIVATE_TEST_ADMIN_ID',
+      'CLUB_MATERIALS_URL',
+      'CLUB_MATERIALS_TOKEN',
     ]);
 
     const exampleEnvNames = env
@@ -84,6 +86,8 @@ describe('PostgreSQL deployment files', () => {
       .filter((line) => /^[A-Z][A-Z0-9_]*=/.test(line))
       .map((line) => line.slice(0, line.indexOf('=')));
     expect(exampleEnvNames).toEqual(composeEnvNames);
+    expect(compose).toContain('CLUB_MATERIALS_URL: "${CLUB_MATERIALS_URL:-}"');
+    expect(compose).toContain('CLUB_MATERIALS_TOKEN: "${CLUB_MATERIALS_TOKEN:-}"');
     expect(dockerfile).toContain('COPY config ./config');
     expect(dockerfile).toContain('ENV NODE_ENV=production');
     expect(dockerfile).toContain(
