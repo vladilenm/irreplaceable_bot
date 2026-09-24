@@ -8,13 +8,18 @@ import { RUNTIME_DEFAULTS } from './runtime-defaults.js';
 interface InvocationSettings {
   targetChatId: number;
   trackedThreadIds: ReadonlySet<number>;
+  adminUserId?: number | null;
   now?: () => Date;
 }
 
 export function extractMaterialRequest(ctx: Context, settings: InvocationSettings) {
   const msg = ctx.update.message;
-  if (!msg?.text || msg.chat.id !== settings.targetChatId || msg.chat.type !== 'supergroup'
-    || !msg.from || msg.from.is_bot || msg.sender_chat || msg.forward_origin || msg.is_automatic_forward
+  if (!msg?.text || !msg.from || msg.from.is_bot || msg.sender_chat
+    || msg.forward_origin || msg.is_automatic_forward) return null;
+  if (msg.chat.type === 'private') {
+    if (!settings.adminUserId || msg.from.id !== settings.adminUserId
+      || msg.chat.id !== settings.adminUserId) return null;
+  } else if (msg.chat.type !== 'supergroup' || msg.chat.id !== settings.targetChatId
     || !msg.is_topic_message || msg.message_thread_id === undefined
     || !settings.trackedThreadIds.has(msg.message_thread_id)) return null;
   const age = (settings.now?.() ?? new Date()).getTime() / 1000 - msg.date;
@@ -34,7 +39,7 @@ export function extractMaterialRequest(ctx: Context, settings: InvocationSetting
     && e.offset < offset + length && e.offset + e.length > offset)) return null;
   return {
     chatId: msg.chat.id, messageId: msg.message_id, authorId: msg.from.id,
-    threadId: msg.message_thread_id,
+    threadId: msg.chat.type === 'private' ? undefined : msg.message_thread_id,
     query: text.slice(length).replace(/^[\s,!:;?.—–-]+/u, '').trim(),
   };
 }
@@ -53,7 +58,7 @@ export function registerMaterialHandlers(bot: Bot, options: MaterialHandlerOptio
     if (!request) return next();
     let acknowledgement: number | undefined;
     const send = (text: string) => ctx.api.sendMessage(request.chatId, text, {
-      message_thread_id: request.threadId,
+      ...(request.threadId === undefined ? {} : { message_thread_id: request.threadId }),
       reply_parameters: { message_id: request.messageId },
       link_preview_options: { is_disabled: true },
     });

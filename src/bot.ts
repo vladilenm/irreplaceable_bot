@@ -199,6 +199,7 @@ export function createBot(options: CreateBotOptions): Bot {
     registerMaterialHandlers(bot, {
       targetChatId: config.targetChatId,
       trackedThreadIds: new Set(config.trackedThreadIds),
+      adminUserId: config.privateTestAdminId,
       repository: options.persistence.materials,
       source: config.materials,
       ai: { apiKey: config.aiApiKey, model: config.aiModel, baseUrl: config.aiBaseUrl },

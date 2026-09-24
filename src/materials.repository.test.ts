@@ -9,6 +9,14 @@ afterAll(async () => { await pool.end(); });
 const input = {chatId:-1001,messageId:10,authorId:101,now:new Date('2026-09-24T20:00:00Z')};
 
 describe('durable material request allowance', () => {
+  it('keeps private owner tests separate from the same author in the club', async () => {
+    const repo = new PgMaterialRequestRepository(pool);
+    for (let i=0;i<6;i++) expect(await repo.reserve({...input,chatId:101,messageId:10+i})).toBe('reserved');
+    expect(await repo.reserve({...input,chatId:101,messageId:20})).toBe('user-limit');
+    for (let i=0;i<6;i++) expect(await repo.reserve({...input,messageId:10+i})).toBe('reserved');
+    expect(await repo.reserve({...input,messageId:20})).toBe('user-limit');
+    expect(await repo.reserve({...input,chatId:101})).toBe('duplicate');
+  });
   it('reserves one concurrent delivery and does not reset allowance with a new repository', async () => {
     const repo = new PgMaterialRequestRepository(pool);
     expect((await Promise.all([repo.reserve(input),repo.reserve(input)])).sort()).toEqual(['duplicate','reserved']);

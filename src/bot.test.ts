@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => {
     registerPrivateRequestCommand: vi.fn((_bot: unknown, _options: unknown) =>
       order.push('private-request')),
     registerRequestHandlers: vi.fn(() => order.push('request')),
-    registerMaterialHandlers: vi.fn(() => order.push('materials')),
+    registerMaterialHandlers: vi.fn((_bot: unknown, _options: unknown) => order.push('materials')),
   };
 });
 
@@ -43,7 +43,7 @@ it('registers configured material search before terminal capture', () => {
     mocks.order.length = 0;
     createBot({persistence:{jobs,messages,publications,materials}});
     expect(mocks.order).toEqual(['materials','capture']);
-    expect(mocks.registerMaterialHandlers).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({repository:materials,source:config.materials}));
+    expect(mocks.registerMaterialHandlers.mock.calls.at(-1)?.[1]).toMatchObject({repository:materials,source:config.materials,adminUserId:101});
   } finally {
     config.materials = previous;
   }
