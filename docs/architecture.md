@@ -72,10 +72,14 @@ rollback никогда автоматически не реактивируют
 
 При `DIGEST_IMPORT_ENABLED=true` отдельный importer каждые 30 секунд выполняет
 только `SELECT` из producer-owned view `digest.telegram_issue_source` за текущую
-дату МСК. Документ сначала проходит strict validation `PublishedDigest v3`, затем
+дату МСК. Документ сначала проходит strict validation `PublishedDigest v3/v4`, затем
 локально рендерится в один Rich HTML и идемпотентно сохраняется в outbox с
-уникальным `origin_digest_id = digestId`. Main, Radar и Focus сохраняют редакционный
-порядок producer-а; consumer не вычисляет score и не вызывает LLM.
+уникальным `origin_digest_id = digestId`. Исторический v3 сохраняет Main/Radar/Focus;
+v4 сохраняет порядок `items` и показывает одну ленту событий без секций и confidence.
+Consumer не вычисляет score и не вызывает LLM. V4 строго ограничивает число событий,
+body blocks/spans и длины полей; ссылки body, цитаты и происхождение медиа должны
+совпадать с источниками события. Публичные URL допускают только HTTP(S), исключают
+private/loopback адреса и credentials.
 
 Dispatcher отправляет сохранённый HTML через proxy-aware `bot.api.raw.sendRichMessage`
 в `TARGET_CHAT_ID` + `AI_RADAR_THREAD_ID`, фиксирует Telegram message ID и
@@ -83,6 +87,16 @@ Dispatcher отправляет сохранённый HTML через proxy-awa
 полночь МСК. Повторный poll или restart не создаёт второй outbox item. При
 `DIGEST_IMPORT_ENABLED=false` importer не создаётся; это deployment kill switch,
 но producer продолжает работать независимо.
+
+V4 хранит escaped фото/видео URL в тех же HTML chunks. Перед каждым отправлением
+бот создаёт `rich_message.media` и заменяет figure URL на `tg://photo` / `tg://video`
+с соответствующими media IDs. Окончательный Telegram API 400 с описанием ошибки
+медиа позволяет одну отправку Rich Message без figures/media; результат этой
+попытки проходит обычную классификацию dispatcher-а. Network/429/5xx и ошибки
+chat/thread/HTML не запускают такой fallback. При превышении лимита renderer
+последовательно убирает медиа и сокращает текст, сохраняя каждый заголовок и хотя
+бы одну ссылку на источник события. Для v4 дополнительно проверяется бюджет
+32 768 байт UTF-8; legacy v3 сохраняет прежние render profiles.
 
 ## Авторизация Telegram-команд
 

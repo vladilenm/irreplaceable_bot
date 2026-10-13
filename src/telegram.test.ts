@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { GrammyError, HttpError, type Api } from 'grammy';
 
 // Mock Telegram delivery and assert the structured log context.
@@ -15,9 +16,11 @@ import {
 } from './telegram.js';
 import { logger } from './logger.js';
 import {
+  renderDigestRichHtml,
   RICH_MESSAGE_LIMIT_BLOCKS,
   RICH_MESSAGE_LIMIT_CHARACTERS,
 } from './rich-digest.renderer.js';
+import { PublishedDigestV4Schema } from './published-digest.js';
 
 const api = {
   sendMessage: mockSendMessage,
@@ -268,6 +271,103 @@ describe('sendMessageOnce', () => {
 describe('sendRichMessageOnce', () => {
   beforeEach(() => {
     mockSendRichMessage.mockReset();
+    mockSendMessage.mockReset();
+  });
+
+  it('registers persisted v4 photos/videos explicitly with Telegram media references', async () => {
+    const digest = PublishedDigestV4Schema.parse(JSON.parse(readFileSync(
+      new URL('../tests/fixtures/published-digest-v4.json', import.meta.url), 'utf8',
+    )));
+    digest.items[0]!.media!.url = 'https://example.com/1.jpg?x=1&y=2';
+    const html = renderDigestRichHtml(digest);
+    mockSendRichMessage.mockResolvedValue({ message_id: 708 });
+
+    await expect(sendRichMessageOnce(api, {
+      chatId: -100123, threadId: 77, html, pipeline: 'digest',
+    })).resolves.toMatchObject({ ok: true, message: { message_id: 708 } });
+
+    expect(mockSendRichMessage).toHaveBeenCalledWith({
+      chat_id: -100123, message_thread_id: 77,
+      rich_message: {
+        html: html.replace('https://example.com/1.jpg?x=1&amp;y=2', 'tg://photo?id=media_0')
+          .replace('https://example.com/media/2.mp4', 'tg://video?id=media_1'),
+        media: [
+          { id: 'media_0', media: { type: 'photo', media: 'https://example.com/1.jpg?x=1&y=2' } },
+          { id: 'media_1', media: { type: 'video', media: 'https://example.com/media/2.mp4' } },
+        ],
+        skip_entity_detection: true,
+      },
+    });
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it('makes one text-only rich retry after a definitive API 400 media rejection', async () => {
+    const html = '<h3>Event</h3><p><b>Body</b> <a href="https://example.com/source">Источник</a></p>'
+      + '<figure><img src="https://example.com/1.jpg"/></figure>'
+      + '<figure><video src="https://example.com/2.mp4"></video></figure>';
+    mockSendRichMessage.mockRejectedValueOnce(new GrammyError(
+      'Media rejected', { ok: false, error_code: 400, description: 'Bad Request: failed to get HTTP URL content' },
+      'sendRichMessage', {},
+    )).mockResolvedValueOnce({ message_id: 709 });
+
+    await expect(sendRichMessageOnce(api, {
+      chatId: -100123, threadId: 77, html, pipeline: 'digest',
+    })).resolves.toMatchObject({ ok: true, message: { message_id: 709 } });
+
+    expect(mockSendRichMessage).toHaveBeenCalledTimes(2);
+    expect(mockSendRichMessage).toHaveBeenLastCalledWith({
+      chat_id: -100123, message_thread_id: 77,
+      rich_message: {
+        html: '<h3>Event</h3><p><b>Body</b> <a href="https://example.com/source">Источник</a></p>',
+        skip_entity_detection: true,
+      },
+    });
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['network', new Error('socket reset after possible acceptance'), 'telegram-network', true],
+    ['HTTP transport', new HttpError('transport', Object.assign(new Error('private'), { status: 400 })), 'telegram-network', true],
+    ['flood control', new GrammyError('Flood', { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 17 } }, 'sendRichMessage', {}), 'telegram-429', true],
+    ['server error', new GrammyError('Server', { ok: false, error_code: 500, description: 'Internal Server Error' }, 'sendRichMessage', {}), 'telegram-500', true],
+    ['forbidden', new GrammyError('Forbidden', { ok: false, error_code: 403, description: 'Forbidden' }, 'sendRichMessage', {}), 'telegram-403', false],
+    ['chat rejection', new GrammyError('Chat', { ok: false, error_code: 400, description: 'Bad Request: chat not found' }, 'sendRichMessage', {}), 'telegram-400', false],
+    ['HTML rejection', new GrammyError('HTML', { ok: false, error_code: 400, description: "Bad Request: can't parse entities" }, 'sendRichMessage', {}), 'telegram-400', false],
+  ])('does not use media fallback for %s', async (_name, error, errorCode, retryable) => {
+    mockSendRichMessage.mockRejectedValue(error);
+
+    await expect(sendRichMessageOnce(api, {
+      chatId: -100123, threadId: 77,
+      html: '<p>Body</p><figure><img src="https://example.com/1.jpg"/></figure>',
+    })).resolves.toMatchObject({ ok: false, errorCode, retryable });
+    expect(mockSendRichMessage).toHaveBeenCalledOnce();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it('returns the fallback error to durable retry classification without another immediate retry', async () => {
+    mockSendRichMessage.mockRejectedValueOnce(new GrammyError(
+      'Media rejected', { ok: false, error_code: 400, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' },
+      'sendRichMessage', {},
+    )).mockRejectedValueOnce(new GrammyError(
+      'Flood', { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 17 } },
+      'sendRichMessage', {},
+    ));
+    await expect(sendRichMessageOnce(api, {
+      chatId: -100123, threadId: 77,
+      html: '<p>Body</p><figure><img src="https://example.com/1.jpg"/></figure>',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'telegram-429', retryable: true, retryAfterMs: 17_000 });
+    expect(mockSendRichMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a text-only media-related API 400', async () => {
+    mockSendRichMessage.mockRejectedValue(new GrammyError(
+      'Rejected', { ok: false, error_code: 400, description: 'Bad Request: wrong file identifier' },
+      'sendRichMessage', {},
+    ));
+    await expect(sendRichMessageOnce(api, {
+      chatId: -100123, threadId: 77, html: '<p>Body</p>',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'telegram-400', retryable: false });
+    expect(mockSendRichMessage).toHaveBeenCalledOnce();
   });
 
   it('uses the proxy-aware grammY raw client with the exact Rich Message payload', async () => {

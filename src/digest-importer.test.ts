@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   createDigestImporter,
   type DigestImporterOptions,
@@ -102,6 +103,29 @@ afterEach(() => {
 });
 
 describe('createDigestImporter', () => {
+  it('persists the v4 canonical feed and counts items with the existing origin idempotency', async () => {
+    const digest = JSON.parse(readFileSync(
+      new URL('../tests/fixtures/published-digest-v4.json', import.meta.url), 'utf8',
+    ));
+    const harness = makeHarness([digest]);
+    vi.mocked(harness.publications.enqueue)
+      .mockResolvedValueOnce({ id: '1', created: true })
+      .mockResolvedValue({ id: '1', created: false });
+    const now = new Date('2026-10-13T12:00:00.000Z');
+
+    await createDigestImporter(harness.options).importDue(now);
+    await createDigestImporter(harness.options).importDue(now);
+
+    expect(harness.options.logInvalid).not.toHaveBeenCalled();
+    expect(harness.publications.enqueue).toHaveBeenCalledWith({
+      pipeline: 'digest', messageFormat: 'rich-html', originDigestId: digest.digestId,
+      publicationDate: '2026-10-13', targetChatId: -100123, threadId: 77,
+      chunks: [expect.stringContaining('<figure><img src="https://example.com/media/1.jpg"/>')],
+      itemCount: 3, nextAttemptAt: now, expiresAt: new Date('2026-10-13T21:00:00.000Z'),
+    });
+    expect(harness.publications.enqueue).toHaveBeenCalledTimes(2);
+    expect(harness.dispatcher.dispatchDue).toHaveBeenCalledOnce();
+  });
   it('validates, renders, and enqueues one current-day issue before immediate dispatch', async () => {
     const digest = makeDigest({
       sections: {

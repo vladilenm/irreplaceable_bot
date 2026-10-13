@@ -40,14 +40,17 @@ function delay(ms: number): Promise<void> {
 
 type SentMessage = Awaited<ReturnType<Api['sendMessage']>>;
 
+interface RichMessage {
+  html: string;
+  skip_entity_detection: true;
+  media?: Array<{ id: string; media: { type: 'photo' | 'video'; media: string } }>;
+}
+
 type RichRawApi = {
   sendRichMessage(payload: {
     chat_id: number;
     message_thread_id: number;
-    rich_message: {
-      html: string;
-      skip_entity_detection: true;
-    };
+    rich_message: RichMessage;
   }): Promise<SentMessage>;
 };
 
@@ -91,14 +94,45 @@ async function attemptSendRich(api: Api, params: SendRichMessageParams): Promise
     throw new RichMessageSizeError();
   }
   const raw = api.raw as unknown as RichRawApi;
-  return raw.sendRichMessage({
+  const richMessage = prepareRichMessage(params.html);
+  const send = (rich_message: RichMessage): Promise<SentMessage> => raw.sendRichMessage({
     chat_id: params.chatId,
     message_thread_id: params.threadId,
-    rich_message: {
-      html: params.html,
-      skip_entity_detection: true,
-    },
+    rich_message,
   });
+  try {
+    return await send(richMessage);
+  } catch (cause: unknown) {
+    // Only a definitive media rejection can safely trigger a second immediate
+    // request. Transport/5xx/429 results remain under the durable retry policy.
+    if (!richMessage.media?.length || !isMediaRejection(cause)) throw cause;
+    const html = params.html.replace(/<figure>\s*<(?:img|video)\b[^>]*>(?:<\/video>)?\s*<\/figure>/g, '');
+    if (html === params.html) throw cause;
+    return send({ html, skip_entity_detection: true });
+  }
+}
+
+function prepareRichMessage(richHtml: string): RichMessage {
+  const entities: Record<string, string> = {
+    '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'",
+  };
+  const media: NonNullable<RichMessage['media']> = [];
+  // The renderer's escaped figure URLs are the durable representation. Rebuild
+  // the Telegram media registration on every attempt, including after restart.
+  const html = richHtml.replace(/<figure><(img|video) src="([^"]+)"/g, (_match, tag: string, escaped: string) => {
+    const type = tag === 'img' ? 'photo' : 'video';
+    const id = `media_${media.length}`;
+    const url = escaped.replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => entities[entity]!);
+    media.push({ id, media: { type, media: url } });
+    return `<figure><${tag} src="tg://${type}?id=${id}"`;
+  });
+  return { html, ...(media.length > 0 ? { media } : {}), skip_entity_detection: true };
+}
+
+function isMediaRejection(cause: unknown): boolean {
+  return cause instanceof GrammyError
+    && cause.error_code === 400
+    && /media|photo|video|file|http[_ ]url|webpage|image_/i.test(cause.description);
 }
 
 function metadataFor(err: unknown): TelegramErrorMetadata {
@@ -165,7 +199,8 @@ function classifySendError(
 
 /**
  * Sends one Telegram request without an in-memory retry. Durable publication
- * delivery persists this result before deciding whether to retry.
+ * delivery persists this result before deciding whether to retry. Rich delivery
+ * additionally permits one text-only request after a definitive media rejection.
  */
 export async function sendMessageOnce(api: Api, params: SendMessageParams): Promise<SendMessageOnceResult> {
   return (await sendMessageOnceWithCause(api, params)).result;

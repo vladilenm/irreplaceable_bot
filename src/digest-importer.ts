@@ -1,6 +1,6 @@
 import type { DigestSourceRepository } from './digest-source.repository.js';
 import { logger } from './logger.js';
-import { PublishedDigestSchema, type PublishedDigestV3 } from './published-digest.js';
+import { PublishedDigestSchema, type PublishedDigest } from './published-digest.js';
 import type { PublicationDispatcher } from './publication-dispatcher.js';
 import { renderDigestRichHtml } from './rich-digest.renderer.js';
 import type { ScheduledPublicationRepository } from './scheduled-publication.repository.js';
@@ -30,7 +30,8 @@ export interface DigestImporter {
   stop(): void;
 }
 
-function countEvents(digest: PublishedDigestV3): number {
+function countEvents(digest: PublishedDigest): number {
+  if (digest.schemaVersion === 4) return digest.items.length;
   return digest.sections.main.length
     + digest.sections.radar.length
     + digest.sections.focus.length;

@@ -91,7 +91,7 @@ export const PublishedEventSchema = z.object({
   publishedAt: UtcTimestamp,
 }).strict();
 
-export const PublishedDigestSchema = z.object({
+export const PublishedDigestV3Schema = z.object({
   schemaVersion: z.literal(3),
   digestId: z.string().uuid(),
   topic: z.object({
@@ -132,5 +132,105 @@ export const PublishedDigestSchema = z.object({
   }
 });
 
-export type PublishedDigestV3 = z.infer<typeof PublishedDigestSchema>;
+export type PublishedDigestV3 = z.infer<typeof PublishedDigestV3Schema>;
 export type PublishedEvent = z.infer<typeof PublishedEventSchema>;
+
+// V4 deliberately uses the canonical producer constraints while leaving the
+// historical v3 reader intact.
+const EditorialIdentifier = z.string().regex(/^[a-z][a-z0-9_-]{1,159}$/);
+const EditorialLabeledIdSchema = z.object({ id: EditorialIdentifier, label: Label }).strict();
+const EditorialTimezone = Label.refine((timezone) => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}, 'timezone must be supported by Intl.DateTimeFormat');
+const EditorialPublicationDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(
+  (value) => {
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  },
+  'publication date must be a real calendar date',
+);
+const EditorialSourceStatsSchema = SourceStatsSchema.superRefine((stats, context) => {
+  if (stats.succeeded + stats.skipped !== stats.total) {
+    context.addIssue({ code: 'custom', message: 'source stats must account for every configured source' });
+  }
+});
+function isSafeEditorialUrl(raw: string): boolean {
+  if (!isSafePublicUrl(raw)) return false;
+  const url = new URL(raw);
+  return !url.username && !url.password;
+}
+
+const EditorialUrl = z.string().url().max(2048).refine(isSafeEditorialUrl, "url must be public HTTP(S)");
+const EditorialSpanSchema = z.object({
+  text: z.string().min(1).max(1100).refine((text) => Boolean(text.trim()), "text must be nonempty"),
+  bold: z.boolean().optional(),
+  url: EditorialUrl.optional(),
+}).strict();
+const EditorialSpans = z.array(EditorialSpanSchema).min(1).max(12);
+const EditorialBodySchema = z.array(z.discriminatedUnion("type", [
+  z.object({ type: z.literal("paragraph"), spans: EditorialSpans }).strict(),
+  z.object({ type: z.literal("list"), items: z.array(EditorialSpans).min(1).max(3) }).strict(),
+])).min(1).max(4).superRefine((body, context) => {
+  const spans = body.flatMap((block) => block.type === "paragraph" ? block.spans : block.items.flat());
+  if (!body.some((block) => block.type === "paragraph")) {
+    context.addIssue({ code: "custom", message: "body requires a paragraph" });
+  }
+  if (spans.reduce((length, span) => length + span.text.length, 0) > 1100) {
+    context.addIssue({ code: "custom", message: "body exceeds 1100 characters" });
+  }
+  const links = spans.filter((span) => span.url);
+  if (links.length < 1 || links.length > 3) {
+    context.addIssue({ code: "custom", message: "body requires one to three source links" });
+  }
+});
+
+export const PublishedEditorialEventSchema = z.object({
+  eventId: Label,
+  title: z.string().trim().min(1).max(140),
+  claimKind: z.enum(["fact", "research", "analysis", "rumor"]),
+  body: EditorialBodySchema,
+  tags: z.array(EditorialLabeledIdSchema).max(20),
+  entities: z.array(EditorialLabeledIdSchema).max(100),
+  sources: z.array(PublishedSourceSchema.extend({ url: EditorialUrl })).min(1).max(100),
+  keyQuote: z.object({ text: z.string().trim().min(1).max(2000), url: EditorialUrl, sourceLabel: Label }).strict(),
+  publishedAt: UtcTimestamp,
+  media: z.object({ type: z.enum(["photo", "video"]), url: EditorialUrl, sourceUrl: EditorialUrl }).strict().optional(),
+}).strict().superRefine((event, context) => {
+  const urls = new Set(event.sources.map((source) => source.url));
+  const spans = event.body.flatMap((block) => block.type === "paragraph" ? block.spans : block.items.flat());
+  if (spans.some((span) => span.url && !urls.has(span.url))) {
+    context.addIssue({ code: "custom", path: ["body"], message: "body links must identify event sources" });
+  }
+  if (event.media && !urls.has(event.media.sourceUrl)) {
+    context.addIssue({ code: "custom", path: ["media"], message: "media must identify an event source" });
+  }
+  const quoteSource = event.sources.find((source) => source.url === event.keyQuote.url);
+  if (!quoteSource || quoteSource.label !== event.keyQuote.sourceLabel) {
+    context.addIssue({ code: "custom", path: ["keyQuote"], message: "quote must identify a labeled event source" });
+  }
+});
+
+export const PublishedDigestV4Schema = z.object({
+  schemaVersion: z.literal(4),
+  digestId: z.string().uuid(),
+  topic: z.object({ id: EditorialIdentifier, title: Label, language: z.string().regex(/^[a-z]{2}$/), timezone: EditorialTimezone }).strict(),
+  publicationDate: EditorialPublicationDate,
+  generatedAt: UtcTimestamp,
+  status: z.enum(["complete", "partial"]),
+  sourceStats: z.object({ telegram: EditorialSourceStatsSchema, web: EditorialSourceStatsSchema }).strict(),
+  items: z.array(PublishedEditorialEventSchema).min(1).max(8),
+}).strict().superRefine((digest, context) => {
+  if (new Set(digest.items.map((event) => event.eventId)).size !== digest.items.length) {
+    context.addIssue({ code: "custom", path: ["items"], message: "event identifiers must be unique" });
+  }
+});
+
+export const PublishedDigestSchema = z.union([PublishedDigestV3Schema, PublishedDigestV4Schema]);
+export type PublishedDigestV4 = z.infer<typeof PublishedDigestV4Schema>;
+export type PublishedDigest = z.infer<typeof PublishedDigestSchema>;
+export type PublishedEditorialEvent = z.infer<typeof PublishedEditorialEventSchema>;

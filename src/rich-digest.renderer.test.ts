@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { PublishedDigestV4Schema } from './published-digest.js';
 import type { PublishedDigestV3, PublishedEvent } from './published-digest.js';
 import {
   countRichBlocks,
@@ -221,5 +223,76 @@ describe('renderDigestRichHtml', () => {
     expect(() => renderDigestRichHtml(invalidOversizedDigest)).toThrow(
       /exceeds Rich Message limits after compaction/,
     );
+  });
+});
+
+const editorialFixture = PublishedDigestV4Schema.parse(JSON.parse(readFileSync(
+  new URL('../tests/fixtures/published-digest-v4.json', import.meta.url), 'utf8',
+)));
+
+describe('renderDigestRichHtml v4', () => {
+  it('renders one ordered editorial feed with spans, lists, and source media', () => {
+    const html = renderDigestRichHtml(editorialFixture);
+
+    expect(html).toContain('<h1>Fixture topic</h1>');
+    expect(html).toContain('<h3>Orion: тестовое обновление</h3>');
+    expect(html).toContain('<b>Новый режим</b>');
+    expect(html).toContain('<a href="https://example.com/news/orion">Источник</a>');
+    expect(html).toContain('<ul><li>Первый шаг</li><li>Второй шаг</li></ul>');
+    expect(html).toContain('<figure><img src="https://example.com/media/1.jpg"/></figure>');
+    expect(html).toContain('<figure><video src="https://example.com/media/2.mp4"></video></figure>');
+    expect(html.indexOf('Orion:')).toBeLessThan(html.indexOf('LocalRunner:'));
+    expect(html.indexOf('LocalRunner:')).toBeLessThan(html.indexOf('AgentKit:'));
+    expect(html).not.toMatch(/Главное|На радаре|В фокусе|Суть:|Значение:|Подтверждено|Один источник|Пояснение:|t\.me\//);
+    expect(Buffer.byteLength(html, 'utf8')).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT_CHARACTERS);
+    expect(countRichBlocks(html)).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT_BLOCKS);
+  });
+
+  it('escapes topic, event, span and list text plus every source/media attribute', () => {
+    const digest = structuredClone(editorialFixture);
+    const unsafe = `<script>&"'`;
+    const event = digest.items[0]!;
+    digest.topic.title = unsafe;
+    event.title = unsafe;
+    event.body = [
+      { type: 'paragraph', spans: [{ text: unsafe, bold: true, url: 'https://example.com/a?x=1&y=2' }] },
+      { type: 'list', items: [[{ text: unsafe }]] },
+    ];
+    event.media = { type: 'photo', url: 'https://example.com/a.jpg?x=1&y=2', sourceUrl: event.sources[0]!.url };
+    const html = renderDigestRichHtml(digest);
+
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('<a href="https://example.com/a?x=1&amp;y=2"><b>&lt;script&gt;&amp;&quot;&#39;</b></a>');
+    expect(html).toContain('<li>&lt;script&gt;&amp;&quot;&#39;</li>');
+    expect(html).toContain('src="https://example.com/a.jpg?x=1&amp;y=2"');
+  });
+
+  it('keeps every event and one grounded source when long markup forces compaction', () => {
+    const digest = structuredClone(editorialFixture);
+    const sourceUrl = `https://example.com/${'x'.repeat(2000)}`;
+    digest.items = Array.from({ length: 8 }, (_, index) => ({
+      ...digest.items[0]!, eventId: `event-${index}`, title: `Event ${index}`,
+      body: [{ type: 'paragraph', spans: [
+        { text: '&'.repeat(1000) },
+        ...Array.from({ length: 3 }, () => ({ text: 'Source', url: sourceUrl })),
+      ] }],
+      sources: [{ url: sourceUrl, label: 'Source', role: 'primary' }],
+      keyQuote: { text: 'Quote', url: sourceUrl, sourceLabel: 'Source' },
+      media: { type: 'photo', url: sourceUrl, sourceUrl },
+    }));
+    const first = renderDigestRichHtml(digest);
+
+    expect(first).toBe(renderDigestRichHtml(digest));
+    expect(first).toContain('Часть текста сокращена по лимиту Telegram.');
+    expect(first).not.toContain('<figure>');
+    expect(first.match(/<h3>/g)).toHaveLength(8);
+    expect(first.match(/<a href=/g)).toHaveLength(8);
+    expect(first.match(/>Источник<\/a>/g)).toHaveLength(8);
+    expect(Buffer.byteLength(first, 'utf8')).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT_CHARACTERS);
+    expect(first).not.toContain('�');
+  });
+
+  it('counts lists, list items, and figures as Rich Message blocks', () => {
+    expect(countRichBlocks('<p>x</p><ul><li>a</li><li>b</li></ul><figure><img src="x"/></figure>')).toBe(5);
   });
 });

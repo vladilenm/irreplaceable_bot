@@ -165,13 +165,23 @@ document, credentials или raw errors. Ровно один экземпляр 
 
 Бот не собирает RSS и не генерирует дайджест через LLM. При включённом
 `DIGEST_IMPORT_ENABLED` он каждые 30 секунд читает только
-`digest.telegram_issue_source`, строго валидирует контракт `PublishedDigest v3`
+`digest.telegram_issue_source`, строго валидирует контракты `PublishedDigest v3/v4`
 и идемпотентно ставит один Rich Message на `digestId` в durable PostgreSQL outbox.
-Main/Radar/Focus доставляются в `TARGET_CHAT_ID` + `AI_RADAR_THREAD_ID`.
+Исторический v3 сохраняет Main/Radar/Focus. V4 показывает единую ленту событий:
+заголовки, абзацы, выделения, списки, ссылки на источники и доступные фото/видео.
+Оба формата доставляются в `TARGET_CHAT_ID` + `AI_RADAR_THREAD_ID`.
 
 Lease, persisted backoff, expiration в следующую полночь МСК и Telegram message ID
 сохраняются в outbox. Повторный poll или restart не создаёт вторую публикацию;
 delivery retry не обращается к producer-LLM.
+
+Медиа сохраняется в Rich HTML вместе с выпуском и на каждой попытке регистрируется
+в `rich_message.media` со ссылками `tg://photo` / `tg://video`. При окончательном
+ответе Telegram API 400, связанном с медиа, выполняется одна попытка отправить
+тот же Rich Message без изображений и видео. Сетевые ошибки, 429 и 5xx используют
+существующий отложенный повтор через outbox. Это локально проверенный код;
+production-переход требует отдельного deploy consumers и producer migration 002
+до начала публикации v4.
 
 Production-образ не содержит `tsx`. Одноразовый mock seed из консоли App Platform запускается так:
 

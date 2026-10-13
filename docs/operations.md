@@ -145,9 +145,19 @@ Initial member source sync attempt finished
 
 В этой проверенной ветке бот больше не запускает digest cron и не генерирует
 выпуск. При включённом kill switch он каждые 30 секунд читает
-`digest.telegram_issue_source`, валидирует `PublishedDigest v3` и ставит один Rich
+`digest.telegram_issue_source`, валидирует `PublishedDigest v3/v4` и ставит один Rich
 Message на `digestId` в outbox. Сводка тем остаётся cron-задачей; cron выражения
-интерпретируются в UTC:
+интерпретируются в UTC.
+
+Поддержка редакционного v4 проверена локально и требует отдельного deploy. Перед
+началом публикации v4 разверните совместимые bot/site consumers и примените
+producer owner migration `002_editorial_publication_v4.sql`. Новая миграция бота
+или env-переменная для v4 не нужна. Исторические v3 outbox rows доставляются как
+раньше; текущие lease, backoff и origin idempotency сохраняются. Одна отправка
+Rich Message без медиа допустима только после окончательного API 400 с описанием
+ошибки медиа; transport/429/5xx продолжают отложенные повторы.
+
+Расписание:
 
 | Pipeline | Триггер | Время |
 |---|---:|---:|

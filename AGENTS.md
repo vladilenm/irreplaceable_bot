@@ -52,6 +52,15 @@ Message Main/Radar/Focus и идемпотентно импортирует `dig
 `message_format` и уникальный nullable `origin_digest_id`. Это не production до
 merge и явно авторизованного deploy.
 
+Интеграция editorial publication v4 от 2026-10-13 добавляет совместимый читатель
+`PublishedDigest v3/v4`. V4 рендерится как единая лента `items` с body spans/lists
+и source media; v3 сохраняет прежний формат. Фото/видео сохраняются в существующих
+Rich HTML outbox chunks и регистрируются в Telegram при каждой попытке доставки.
+Окончательный media-related API 400 разрешает один rich text-only fallback;
+transport/429/5xx сохраняют persisted retry. Это локально проверенный код, а не
+подтверждение production cutover. До публикации v4 нужны deploy совместимых
+consumers и producer owner migration 002; bot DB schema и env-контракт сохранены.
+
 ## Текущий локальный WIP
 
 Локальный `main` содержит непушенный WIP: документацию latency-патча, изменения defaults моделей/LLM transport и исправления scheduled delivery. Полный latency-патч из plan ещё не реализован и не проверен целиком.
