@@ -4,6 +4,7 @@ import { registerTypes, toSql } from 'pgvector/pg';
 import { withTransaction } from './db/pool.js';
 import { buildMemberId, memberContentHash } from './members.js';
 import { isPositivePostgresBigint } from './telegram-user-id.js';
+import { RUNTIME_DEFAULTS } from './runtime-defaults.js';
 import type {
   IndexedMember,
   MemberSourceRecord,
@@ -340,7 +341,9 @@ export interface MemberRepository {
     model: string,
     limit: number,
     requesterTelegramUserId?: string,
+    source?: 'web',
   ): Promise<SimilarMember[]>;
+  revalidateWebMatches?(matches: readonly MemberRevalidation[], requesterTelegramUserId: string): Promise<string[]>;
   recordIndexStatus(
     provider: string,
     model: string,
@@ -348,6 +351,14 @@ export interface MemberRepository {
   ): Promise<MemberIndexStatus>;
   readIndexStatus(provider: string): Promise<MemberIndexStatus | null>;
   countBySource(source: MemberSourceRecord['source']): Promise<number>;
+}
+
+export interface MemberRevalidation {
+  memberId: string;
+  contentHash: string;
+  telegramUsername: string;
+  evidence: string;
+  embeddingModel: string;
 }
 
 interface PendingMemberRow {
@@ -652,6 +663,7 @@ export class PgMemberRepository implements MemberRepository {
     model: string,
     limit: number,
     requesterTelegramUserId?: string,
+    source?: 'web',
   ): Promise<SimilarMember[]> {
     const vector = validateVector(values);
     validateLimit(limit);
@@ -668,9 +680,17 @@ export class PgMemberRepository implements MemberRepository {
          AND e.dimensions = $3
         WHERE m.active = true
           AND ($4::bigint IS NULL OR m.telegram_user_id IS DISTINCT FROM $4::bigint)
+          ${source === 'web' ? `AND m.source = 'web' AND EXISTS (
+            SELECT 1 FROM club.member_matching_source s
+            WHERE s.telegram_user_id = m.telegram_user_id
+              AND lower(regexp_replace(btrim(s.telegram_username), '^@', '')) = m.telegram_username
+              AND date_trunc('milliseconds', s.source_updated_at) = m.source_updated_at
+              AND s.consent_policy_version = ANY($6::text[])
+          )` : ''}
         ORDER BY e.embedding <=> $1::vector, m.member_id
         LIMIT $5
-      `, [toSql(vector), model, VECTOR_DIMENSIONS, excluded, limit]));
+      `, [toSql(vector), model, VECTOR_DIMENSIONS, excluded, limit,
+        ...(source === 'web' ? [[...RUNTIME_DEFAULTS.matching.supportedConsentPolicyVersions]] : [])]));
     return result.rows.map((row) => ({
       member: {
         memberId: row.member_id,
@@ -680,6 +700,28 @@ export class PgMemberRepository implements MemberRepository {
       },
       similarity: Number(row.similarity),
     }));
+  }
+
+  async revalidateWebMatches(matches: readonly MemberRevalidation[], requesterTelegramUserId: string): Promise<string[]> {
+    if (!matches.length) return [];
+    if (matches.length > 3 || new Set(matches.map(match => match.embeddingModel)).size !== 1) return [];
+    const excluded = validateRequesterTelegramUserId(requesterTelegramUserId);
+    const result = await this.pool.query<{ member_id: string; content_hash: string; telegram_username: string; profile_text: string }>(`
+      SELECT m.member_id, m.content_hash, m.telegram_username, m.profile_text
+      FROM members m INNER JOIN member_embeddings e ON e.member_id = m.member_id
+        AND e.content_hash = m.content_hash AND e.model = $2 AND e.dimensions = 1536
+      WHERE m.member_id = ANY($1::text[]) AND m.active = true AND m.source = 'web'
+        AND m.telegram_user_id IS DISTINCT FROM $3::bigint
+        AND EXISTS (SELECT 1 FROM club.member_matching_source s
+          WHERE s.telegram_user_id = m.telegram_user_id
+            AND lower(regexp_replace(btrim(s.telegram_username), '^@', '')) = m.telegram_username
+            AND date_trunc('milliseconds', s.source_updated_at) = m.source_updated_at
+            AND s.consent_policy_version = ANY($4::text[]))
+    `, [matches.map(match => match.memberId), matches[0]!.embeddingModel, excluded, [...RUNTIME_DEFAULTS.matching.supportedConsentPolicyVersions]]);
+    return matches.flatMap(match => result.rows.some(row => row.member_id === match.memberId
+      && row.content_hash === match.contentHash && row.telegram_username === match.telegramUsername
+      && /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(row.telegram_username)
+      && row.profile_text.includes(match.evidence)) ? [match.memberId] : []);
   }
 
   async recordIndexStatus(

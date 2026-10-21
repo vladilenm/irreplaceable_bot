@@ -233,7 +233,7 @@ function metadataFor(err: unknown): TelegramErrorMetadata {
   return safeErrorMetadata(err);
 }
 
-function classifySendError(
+export function classifySendError(
   err: unknown,
 ): Omit<Extract<SendMessageOnceResult, { ok: false }>, 'ok' | 'durationMs'> {
   if (err instanceof MediaPreparationError) {

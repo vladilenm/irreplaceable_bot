@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { AiExecutionPolicy } from './llm.js';
 
 export interface MemberSourceRecord {
   source: 'mock' | 'web' | 'notion';
@@ -32,7 +33,7 @@ export interface SimilarMember {
 
 export interface EmbeddingProvider {
   readonly model: string;
-  embed(texts: readonly string[]): Promise<readonly number[][]>;
+  embed(texts: readonly string[], execution?: AiExecutionPolicy): Promise<readonly number[][]>;
 }
 
 export function buildMemberId(source: string, externalId: string): string {

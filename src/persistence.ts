@@ -1,4 +1,6 @@
 import type { Pool } from 'pg';
+import { PgAssistantRepository, type AssistantRepository } from './assistant/repository.js';
+import { PgAssistantHistoryRepository, type AssistantHistoryRepository } from './assistant/history.js';
 import { PgMaterialRequestRepository, type MaterialRequestRepository } from './materials.repository.js';
 import {
   PgJobStateRepository,
@@ -30,6 +32,8 @@ import {
 } from './digest-source.repository.js';
 
 export interface CorePersistence {
+  assistant?: AssistantRepository;
+  assistantHistory?: AssistantHistoryRepository;
   materials?: MaterialRequestRepository;
   jobs: JobStateRepository;
   messages: MessageRepository;
@@ -45,6 +49,8 @@ export interface Persistence extends CorePersistence {
 
 export function createPersistence(pool: Pool): Persistence {
   return {
+    assistant: new PgAssistantRepository(pool),
+    assistantHistory: new PgAssistantHistoryRepository(pool),
     materials: new PgMaterialRequestRepository(pool),
     jobs: new PgJobStateRepository(pool),
     messages: new PgMessageRepository(pool),

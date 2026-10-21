@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import { logger } from './logger.js';
+import { RUNTIME_DEFAULTS } from './runtime-defaults.js';
 
 export interface LlmConfig {
   apiKey: string;
@@ -17,6 +18,24 @@ export interface JsonCompletionRequest extends CompletionRequest {
   schemaName: string;
   schema: Record<string, unknown>;
   retryInstruction?: string;
+  execution?: AiExecutionPolicy;
+}
+
+/** Opt-in bounds for assistant work; legacy transports keep their existing contract. */
+export interface AiExecutionPolicy {
+  signal?: AbortSignal;
+  beforeAttempt?: (attempt: { kind: 'chat' | 'embedding'; inputBytes: number; maxOutputTokens: number }) => Promise<void>;
+  afterAttempt?: (attempt: { kind: 'chat' | 'embedding'; outcome: 'success' | 'failed'; usage?: { inputTokens?: number; outputTokens?: number } }) => Promise<void>;
+}
+
+export function boundedSignal(policy: AiExecutionPolicy, timeoutMs: number): AbortSignal {
+  return policy.signal ? AbortSignal.any([policy.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+}
+
+export function assertBoundedInput(input: unknown): number {
+  const size = Buffer.byteLength(JSON.stringify(input), 'utf8');
+  if (size > RUNTIME_DEFAULTS.assistant.maxInputBytes) throw new Error('assistant-ai-input-too-large');
+  return size;
 }
 
 export class LlmSchemaError extends Error {
@@ -58,6 +77,35 @@ export async function requestJson<T>(
   config: LlmConfig,
   request: JsonCompletionRequest,
 ): Promise<T> {
+  if (request.execution) {
+    const policy = request.execution;
+    const body = {
+      model: config.model,
+      max_completion_tokens: Math.min(request.maxTokens, RUNTIME_DEFAULTS.assistant.maxOutputTokens),
+      reasoning_effort: 'none' as const,
+      messages: messagesFor(request, true),
+      response_format: { type: 'json_object' as const },
+    };
+    const inputBytes = assertBoundedInput(body);
+    const signal = boundedSignal(policy, 30_000);
+    signal.throwIfAborted();
+    await policy.beforeAttempt?.({ kind: 'chat', inputBytes, maxOutputTokens: body.max_completion_tokens });
+    signal.throwIfAborted();
+    const client = new OpenAI({ apiKey: config.apiKey, ...(config.baseUrl ? { baseURL: config.baseUrl } : {}), maxRetries: 0, timeout: 30_000 });
+    let response: OpenAI.Chat.ChatCompletion;
+    try {
+      response = await client.chat.completions.create(body, { signal });
+    } catch (error) {
+      await policy.afterAttempt?.({ kind: 'chat', outcome: 'failed' });
+      throw error;
+    }
+    await policy.afterAttempt?.({ kind: 'chat', outcome: 'success', ...(response.usage ? { usage: { inputTokens: response.usage.prompt_tokens, outputTokens: response.usage.completion_tokens } } : {}) });
+    try {
+      return JSON.parse(response.choices[0]?.message?.content ?? '') as T;
+    } catch {
+      throw new LlmSchemaError('Invalid bounded JSON response');
+    }
+  }
   const client = openAiClient(config);
   const cacheKey = capabilityKey(config);
   let response: OpenAI.Chat.ChatCompletion;

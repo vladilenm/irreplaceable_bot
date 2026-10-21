@@ -5,6 +5,8 @@ import type { MessageRepository } from './messages.repository.js';
 import type { MemberRepository } from './members.repository.js';
 import type { RequestMatchingRuntime } from './request.runtime.js';
 import type { ScheduledPublicationRepository } from './scheduled-publication.repository.js';
+import type { AssistantRepository } from './assistant/repository.js';
+import type { AssistantHistoryRepository } from './assistant/history.js';
 
 const mocks = vi.hoisted(() => {
   const order: string[] = [];
@@ -15,6 +17,7 @@ const mocks = vi.hoisted(() => {
       order.push('private-request')),
     registerRequestHandlers: vi.fn(() => order.push('request')),
     registerMaterialHandlers: vi.fn((_bot: unknown, _options: unknown) => order.push('materials')),
+    registerAssistantHandlers: vi.fn((_bot: unknown, _options: unknown) => {order.push('assistant');return {start:vi.fn(),stop:vi.fn()};}),
   };
 });
 
@@ -24,6 +27,7 @@ vi.mock('./private-request-command.js', () => ({
 }));
 vi.mock('./requests.js', () => ({ registerRequestHandlers: mocks.registerRequestHandlers }));
 vi.mock('./materials.handler.js', () => ({ registerMaterialHandlers: mocks.registerMaterialHandlers }));
+vi.mock('./assistant/handlers.js', () => ({ registerAssistantHandlers: mocks.registerAssistantHandlers }));
 vi.mock('./config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./config.js')>();
   return {
@@ -35,15 +39,21 @@ vi.mock('./config.js', async (importOriginal) => {
 import { createBot } from './bot.js';
 import { config } from './config.js';
 
-it('registers configured material search before terminal capture', () => {
+it('registers the expanded assistant after legacy requests and before terminal capture', () => {
   const previous = config.materials;
   const materials = {reserve: vi.fn()};
   try {
     config.materials = {url:'https://club.test/api/bot/materials',token:'test-only-materials-service-token-123456'};
     mocks.order.length = 0;
-    createBot({persistence:{jobs,messages,publications,materials}});
-    expect(mocks.order).toEqual(['materials','capture']);
-    expect(mocks.registerMaterialHandlers.mock.calls.at(-1)?.[1]).toMatchObject({repository:materials,source:config.materials,adminUserId:101});
+    const assistant={} as AssistantRepository;
+    const assistantHistory={} as AssistantHistoryRepository;
+    const requestMatching={memberRepository:{},handlerOptions:{}} as RequestMatchingRuntime;
+    const onAssistantRuntime=vi.fn();
+    createBot({persistence:{jobs,messages,publications,materials,assistant,assistantHistory},requestMatching,onAssistantRuntime});
+    expect(mocks.order).toEqual(['private-request','request','assistant','capture']);
+    expect(mocks.registerAssistantHandlers.mock.calls.at(-1)?.[1]).toMatchObject({repository:assistant,adminUserId:101});
+    expect(mocks.registerMaterialHandlers).not.toHaveBeenCalled();
+    expect(onAssistantRuntime).toHaveBeenCalledWith(expect.objectContaining({start:expect.any(Function),stop:expect.any(Function)}));
   } finally {
     config.materials = previous;
   }

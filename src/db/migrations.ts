@@ -200,6 +200,81 @@ export const POSTGRES_MIGRATIONS: readonly PostgresMigration[] = [
       CREATE INDEX idx_material_requests_created ON material_requests(created_at);
     `,
   },
+  {
+    version: 6,
+    description: 'Add bounded club assistant sessions, callbacks, allowances and recoverable delivery',
+    sql: `
+      CREATE TABLE assistant_topic_settings (
+        chat_id bigint NOT NULL, thread_id bigint NOT NULL,
+        mode text NOT NULL CHECK(mode IN ('off','invoked','pilot')),
+        updated_at timestamptz NOT NULL, PRIMARY KEY(chat_id,thread_id)
+      );
+      CREATE TABLE assistant_preferences (
+        chat_id bigint NOT NULL, user_id bigint NOT NULL, hints_enabled boolean NOT NULL,
+        updated_at timestamptz NOT NULL, PRIMARY KEY(chat_id,user_id)
+      );
+      CREATE TABLE assistant_sessions (
+        id uuid PRIMARY KEY, chat_id bigint NOT NULL, thread_id bigint NOT NULL, user_id bigint NOT NULL,
+        original_query text, started_at timestamptz NOT NULL, expires_at timestamptz NOT NULL,
+        charged_steps integer NOT NULL CHECK(charged_steps BETWEEN 0 AND 3),
+        version integer NOT NULL CHECK(version > 0)
+      );
+      CREATE INDEX idx_assistant_sessions_started ON assistant_sessions(started_at);
+      CREATE TABLE assistant_requests (
+        id uuid PRIMARY KEY, ordinal bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+        session_id uuid NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+        chat_id bigint NOT NULL, thread_id bigint NOT NULL, user_id bigint NOT NULL,
+        source_message_id bigint NOT NULL, origin text NOT NULL CHECK(origin IN ('message','callback','offer')),
+        action text NOT NULL CHECK(action IN ('materials','people','history','help','faq','menu','offer')),
+        charged boolean NOT NULL, query text, step_version integer NOT NULL,
+        state text NOT NULL CHECK(state IN ('processing','ready','delivering','delivered','failed','interrupted','expired','cancelled')),
+        response_message_id bigint, result_html text, result_buttons jsonb, payload jsonb,
+        created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL,
+        ready_at timestamptz, delivered_at timestamptz, delivery_expires_at timestamptz,
+        next_attempt_at timestamptz, delivery_attempts integer NOT NULL DEFAULT 0,
+        lease_token uuid, lease_until timestamptz, error_code text,
+        feedback text CHECK(feedback IN ('helpful','unhelpful')), feedback_at timestamptz
+      );
+      CREATE UNIQUE INDEX idx_assistant_requests_message ON assistant_requests(chat_id,source_message_id)
+        WHERE origin IN ('message','offer');
+      CREATE INDEX idx_assistant_requests_owner_state ON assistant_requests(chat_id,user_id,state);
+      CREATE INDEX idx_assistant_requests_session ON assistant_requests(session_id,ordinal);
+      CREATE INDEX idx_assistant_requests_delivery ON assistant_requests(state,next_attempt_at);
+      CREATE INDEX idx_assistant_requests_created ON assistant_requests(created_at);
+      CREATE TABLE assistant_actions (
+        token_hash text PRIMARY KEY, request_id uuid NOT NULL REFERENCES assistant_requests(id) ON DELETE CASCADE,
+        step_version integer NOT NULL, action text NOT NULL, charged boolean NOT NULL,
+        action_group text NOT NULL CHECK(action_group IN ('choice','feedback')),
+        expires_at timestamptz NOT NULL, consumed_at timestamptz
+      );
+      CREATE INDEX idx_assistant_actions_request ON assistant_actions(request_id);
+      CREATE TABLE assistant_ai_attempts (
+        request_id uuid NOT NULL REFERENCES assistant_requests(id) ON DELETE CASCADE,
+        chat_id bigint NOT NULL, kind text NOT NULL CHECK(kind IN ('chat','embedding')),
+        input_bytes integer NOT NULL CHECK(input_bytes BETWEEN 0 AND 65536),
+        max_output_tokens integer NOT NULL CHECK(max_output_tokens BETWEEN 0 AND 1200),
+        day date NOT NULL, created_at timestamptz NOT NULL,
+        PRIMARY KEY(request_id,kind)
+      );
+      CREATE INDEX idx_assistant_ai_attempts_day ON assistant_ai_attempts(chat_id,day);
+      CREATE TABLE assistant_notices (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        chat_id bigint NOT NULL, thread_id bigint NOT NULL, user_id bigint NOT NULL, created_at timestamptz NOT NULL
+      );
+      CREATE INDEX idx_assistant_notices_created ON assistant_notices(chat_id,created_at);
+      CREATE TABLE assistant_offers (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        chat_id bigint NOT NULL, thread_id bigint NOT NULL, user_id bigint NOT NULL,
+        source_message_id bigint NOT NULL, query text, created_at timestamptz NOT NULL, due_at timestamptz NOT NULL,
+        state text NOT NULL CHECK(state IN ('pending','claimed','cancelled','expired')), claimed_at timestamptz,
+        UNIQUE(chat_id,source_message_id)
+      );
+      CREATE INDEX idx_assistant_offers_due ON assistant_offers(state,due_at);
+      CREATE INDEX idx_assistant_offers_cooldown ON assistant_offers(chat_id,claimed_at,user_id);
+      CREATE INDEX idx_messages_assistant_search ON messages USING gin
+        ((to_tsvector('russian',text) || to_tsvector('simple',text)));
+    `,
+  },
 ];
 
 const CREATE_MIGRATION_TABLE_SQL = `

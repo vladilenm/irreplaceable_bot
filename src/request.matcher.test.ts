@@ -366,3 +366,37 @@ it('propagates embedding or PostgreSQL failures without calling the reranker', a
   await expect(databaseFailure.matcher.match('Ищу эксперта')).rejects.toThrow('database down');
   expect(databaseFailure.requestJsonFn).not.toHaveBeenCalled();
 });
+
+it('uses one bounded rerank, web-only shortlist and detailed proof without changing legacy match output', async () => {
+  const harness = matcherFor({ matches: [{ memberId: 'anna', evidenceId: 'e0' }] }, shortlist.slice(0, 1));
+  const execution = { signal: new AbortController().signal };
+  const result = await harness.matcher.matchDetailed('B2B', { minimumMatches: 1, maximumMatches: 3, source: 'web', execution, requesterTelegramUserId: '1001' });
+  expect(result[0]).toMatchObject({ memberId: 'anna', contentHash: expect.stringMatching(/^[a-f0-9]{64}$/), evidenceId:'e0', embeddingModel: 'text-embedding-3-small' });
+  expect(harness.members.search).toHaveBeenCalledWith([1,0], 'text-embedding-3-small',20,'1001','web');
+  expect(harness.embeddings.embed).toHaveBeenCalledWith(['B2B'], execution);
+  expect(harness.requestJsonFn.mock.calls[0]?.[1].execution).toEqual(execution);
+  harness.requestJsonFn.mockReset().mockResolvedValue({ matches: [{ memberId: 'anna', evidenceId: 'unknown' }] });
+  expect(await harness.matcher.matchDetailed('B2B',{minimumMatches:1,source:'web',execution})).toEqual([]);
+  expect(harness.requestJsonFn).toHaveBeenCalledTimes(1);
+});
+
+it('bounds evidence payload before the assistant rerank',async()=>{
+ const large=shortlist.map(row=>({...row,member:{...row.member,profileText:Array.from({length:2000},(_,i)=>`Опыт ${i}: ${'данные '.repeat(25)}`).join('\n')}}));
+ const harness=matcherFor({matches:[]},large);
+ await harness.matcher.matchDetailed('query',{minimumMatches:1,execution:{}});
+ expect(Buffer.byteLength(harness.requestJsonFn.mock.calls[0]?.[1].user)).toBeLessThan(60*1024);
+});
+it('keeps all twenty bounded candidates below the transport ceiling for multibyte evidence',async()=>{
+ const rows=Array.from({length:20},(_,i)=>({member:{...shortlist[0]!.member,memberId:`web:${i}`,profileText:Array.from({length:10},(_,j)=>`${j} ${'汉字'.repeat(140)}`).join('\n')},similarity:1}));
+ const h=matcherFor({matches:[]},rows);
+ await h.matcher.matchDetailed('query',{minimumMatches:1,execution:{}});
+ const request=h.requestJsonFn.mock.calls[0]?.[1];
+ expect(JSON.parse(request.user).candidates).toHaveLength(20);
+ expect(Buffer.byteLength(request.user)).toBeLessThan(56*1024);
+});
+it('keeps can-help and skills evidence eligible in assistant mode',async()=>{
+ const profile=['Имя: Анна','Профессия: Предприниматель','Сфера: EdTech','Опыт: Обучение','Может помочь: n8n автоматизация','Навыки: n8n'].join('\n');
+ const h=matcherFor({matches:[{memberId:'anna',evidenceId:'e4'}]},[{...shortlist[0]!,member:{...shortlist[0]!.member,profileText:profile}}]);
+ const result=await h.matcher.matchDetailed('n8n автоматизация',{minimumMatches:1,execution:{}});
+ expect(result[0]?.evidence).toBe('Может помочь: n8n автоматизация');
+});

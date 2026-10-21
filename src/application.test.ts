@@ -13,6 +13,7 @@ import type { TelegramTransportRuntime } from './telegram-transport.js';
 import type { DigestImporter } from './digest-importer.js';
 import * as mediaDownloads from './media-download.js';
 import * as telegram from './telegram.js';
+import type { AssistantRuntime } from './assistant/runtime.js';
 
 function dependencies(
   events: string[],
@@ -63,10 +64,13 @@ function dependencies(
       events.push('stop-importer');
     }),
   };
+  let completePolling!: () => void;
+  const pollingCompleted = new Promise<void>(resolve => { completePolling = resolve; });
   const bot = {
     api: {},
     stop: vi.fn(async () => {
       events.push('stop-bot');
+      completePolling();
     }),
   } as unknown as Bot;
   const telegramTransport: TelegramTransportRuntime = {
@@ -130,7 +134,7 @@ function dependencies(
       events.push('start-bot');
       return {
         started: Promise.resolve(),
-        completed: new Promise<void>(() => undefined),
+        completed: pollingCompleted,
       };
     }),
     startScheduler: vi.fn(() => {
@@ -186,6 +190,58 @@ it('does not construct or start the bot before migrations and PostgreSQL readine
     logInvalid: expect.any(Function),
   }));
   await running.stop();
+});
+
+it('recovers interrupted assistant work before polling and drains it before closing resources', async () => {
+  const events: string[] = [];
+  const { deps, bot } = dependencies(events);
+  const assistant = {
+    prepare: vi.fn(async () => { events.push('prepare-assistant'); }),
+    start: vi.fn(async () => { events.push('start-assistant'); }),
+    stop: vi.fn(async () => { events.push('stop-assistant'); }),
+  } as unknown as AssistantRuntime;
+  deps.createBot = vi.fn(options => { options.onAssistantRuntime?.(assistant); return bot; });
+  const running = await startApplication(deps);
+  expect(events.indexOf('prepare-assistant')).toBeLessThan(events.indexOf('start-bot'));
+  expect(events.indexOf('start-bot')).toBeLessThan(events.indexOf('start-assistant'));
+  await running.stop();
+  await running.stop();
+  expect(events.indexOf('stop-bot')).toBeLessThan(events.indexOf('stop-assistant'));
+  expect(events.indexOf('stop-assistant')).toBeLessThan(events.indexOf('close-runtime-pool'));
+  expect(assistant.stop).toHaveBeenCalledTimes(1);
+});
+
+it('waits for middleware before draining assistant and closes resources even if draining fails', async () => {
+  const events: string[] = [];
+  const { deps, bot, runtimePool, telegramTransport } = dependencies(events);
+  let finishMiddleware!: () => void;
+  const completed = new Promise<void>(resolve => { finishMiddleware = resolve; });
+  deps.startPolling = vi.fn(() => ({ started: Promise.resolve(), completed }));
+  const assistant = { prepare: vi.fn(), start: vi.fn(), stop: vi.fn().mockRejectedValue(new Error('drain failed')) } as unknown as AssistantRuntime;
+  deps.createBot = vi.fn(options => { options.onAssistantRuntime?.(assistant); return bot; });
+  const running = await startApplication(deps);
+  const stopping = running.stop();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const closedEarly = vi.mocked(runtimePool.end).mock.calls.length;
+  const drainedEarly = vi.mocked(assistant.stop).mock.calls.length;
+  finishMiddleware();
+  await stopping;
+  expect(closedEarly).toBe(0); expect(drainedEarly).toBe(0);
+  expect(assistant.stop).toHaveBeenCalledOnce();
+  expect(telegramTransport.stop).toHaveBeenCalledOnce();
+  expect(runtimePool.end).toHaveBeenCalledOnce();
+});
+
+it('stops assistant resources when polling startup fails', async () => {
+  const { deps, bot, runtimePool } = dependencies([]);
+  const assistant = { prepare: vi.fn(), start: vi.fn(), stop: vi.fn() } as unknown as AssistantRuntime;
+  deps.createBot = vi.fn(options => { options.onAssistantRuntime?.(assistant); return bot; });
+  deps.startPolling = vi.fn(() => ({ started: Promise.reject(new Error('polling failed')), completed: new Promise(() => {}) }));
+  await expect(startApplication(deps)).rejects.toThrow('polling failed');
+  expect(assistant.prepare).toHaveBeenCalledOnce();
+  expect(assistant.start).not.toHaveBeenCalled();
+  expect(assistant.stop).toHaveBeenCalledOnce();
+  expect(runtimePool.end).toHaveBeenCalledOnce();
 });
 
 it('continues to polling and logs only a safe outcome when startup sync fails', async () => {

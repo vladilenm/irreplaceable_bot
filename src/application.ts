@@ -17,6 +17,7 @@ import type {
 } from './publication-dispatcher.js';
 import type { DigestImporter, DigestImporterOptions } from './digest-importer.js';
 import { createMediaDownloader } from './media-download.js';
+import type { AssistantRuntime } from './assistant/runtime.js';
 
 export interface PollingHandle {
   started: Promise<void>;
@@ -78,6 +79,15 @@ export async function startApplication(
   let importer: DigestImporter | null = null;
   let telegramTransport: TelegramTransportRuntime | null = null;
   let schedulerStarted = false;
+  const assistant: { runtime?: AssistantRuntime } = {};
+  let polling: PollingHandle | null = null;
+  let pollingStarted = false;
+  async function release(step: string, work: () => unknown | Promise<unknown>): Promise<void> {
+    try { await work(); }
+    catch (error) {
+      logger.warn({ event: 'application-cleanup-failed', step, errorClass: error instanceof Error ? error.name : 'unknown' }, 'Application cleanup step failed');
+    }
+  }
   try {
     await deps.assertReady(pool);
     const persistence = deps.createPersistence(pool);
@@ -117,9 +127,13 @@ export async function startApplication(
       requestMatching,
       dispatcher,
       telegramClientOptions: telegramTransport.clientOptions,
+      onAssistantRuntime: runtime => { assistant.runtime = runtime; },
     });
-    const polling = deps.startPolling(bot);
+    await assistant.runtime?.prepare();
+    polling = deps.startPolling(bot);
     await polling.started;
+    pollingStarted = true;
+    await assistant.runtime?.start();
     dispatcher.start();
     if (deps.digestImport.enabled) {
       importer = deps.createDigestImporter({
@@ -184,30 +198,23 @@ export async function startApplication(
         importer?.stop();
         dispatcher?.stop();
         deps.stopScheduler();
-        await bot?.stop();
-        await telegramTransport?.stop();
-        await pool.end();
+        await release('polling-stop', () => bot?.stop());
+        // grammY stop() confirms updates but does not wait for middleware.
+        await release('middleware-drain', () => polling?.completed);
+        await release('assistant-drain', () => assistant.runtime?.stop());
+        await release('telegram-transport', () => telegramTransport?.stop());
+        await release('database', () => pool.end());
       },
     };
   } catch (error: unknown) {
     importer?.stop();
     dispatcher?.stop();
     if (schedulerStarted) deps.stopScheduler();
-    if (bot) {
-      try {
-        await bot.stop();
-      } catch {
-        // Startup error is more actionable than a secondary stop error.
-      }
-    }
-    if (telegramTransport) {
-      try {
-        await telegramTransport.stop();
-      } catch {
-        // Startup error is more actionable than a secondary stop error.
-      }
-    }
-    await pool.end();
+    await release('polling-stop', () => bot?.stop());
+    if (pollingStarted) await release('middleware-drain', () => polling?.completed);
+    await release('assistant-drain', () => assistant.runtime?.stop());
+    await release('telegram-transport', () => telegramTransport?.stop());
+    await release('database', () => pool.end());
     throw error;
   }
 }

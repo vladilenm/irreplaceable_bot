@@ -3,7 +3,10 @@ import { config } from './config.js';
 import { logger, errMsg } from './logger.js';
 import { registerCaptureHandlers } from './capture.js';
 import { registerRequestHandlers } from './requests.js';
-import { registerMaterialHandlers } from './materials.handler.js';
+import { registerAssistantHandlers } from './assistant/handlers.js';
+import { createAssistantTools } from './assistant/tools.js';
+import type { AssistantRuntime } from './assistant/runtime.js';
+import { OpenAiEmbeddingProvider } from './embeddings.js';
 import { registerPrivateRequestCommand } from './private-request-command.js';
 import type { RequestMatchingRuntime } from './request.runtime.js';
 import type { CorePersistence } from './persistence.js';
@@ -16,6 +19,7 @@ export interface CreateBotOptions {
   requestMatching?: RequestMatchingRuntime;
   dispatcher?: PublicationDispatcher;
   telegramClientOptions?: ApiClientOptions;
+  onAssistantRuntime?: (runtime: AssistantRuntime) => void;
 }
 
 export function parseRetryPublicationPipeline(
@@ -68,7 +72,7 @@ export function createBot(options: CreateBotOptions): Bot {
   logger.info({ userId: ctx.from?.id }, '/start command received');
   await ctx.reply(
     '👋 Привет! Я бот Клуба Незаменимых.\n\n' +
-    (config.materials ? '📚 Помогу найти материал на платформе. Напиши в топике клуба: «Незаменимый, как опубликовать своё приложение?»\n\n' : '') +
+    (config.materials ? '📚 Помогу найти материал, участника или обсуждение, отвечу по справке платформы и помогу разобрать задачу. Напиши в топике клуба: «Незаменимый, как опубликовать своё приложение?» Ответом на моё сообщение можно уточнить запрос.\n\n' : '') +
     '🗞 Я доставляю готовый выпуск Topic Digest в клубный AI-топик ' +
     'и помогаю находить участников по точному хэштегу #запрос.\n\n' +
     'Система > Навык',
@@ -195,15 +199,27 @@ export function createBot(options: CreateBotOptions): Bot {
     registerRequestHandlers(bot, options.requestMatching.handlerOptions);
   }
   if (config.materials) {
-    if (!options.persistence.materials) throw new Error('Material request repository is required');
-    registerMaterialHandlers(bot, {
+    const {assistant,assistantHistory}=options.persistence;
+    if (!assistant||!assistantHistory||!options.requestMatching) throw new Error('Assistant persistence and member runtime are required');
+    const tools=createAssistantTools({
+      materials:config.materials,
+      llm:{apiKey:config.aiApiKey,model:config.aiModel,baseUrl:config.aiBaseUrl},
+      members:options.requestMatching.memberRepository,
+      embeddings:new OpenAiEmbeddingProvider({
+        apiKey:config.requestMatching.embeddingApiKey,
+        baseUrl:config.requestMatching.embeddingBaseUrl,
+        model:config.requestMatching.embeddingModel,
+        dimensions:config.requestMatching.embeddingDimensions,
+      }),
+      history:assistantHistory,
+    });
+    const runtime=registerAssistantHandlers(bot, {
       targetChatId: config.targetChatId,
       trackedThreadIds: new Set(config.trackedThreadIds),
       adminUserId: config.privateTestAdminId,
-      repository: options.persistence.materials,
-      source: config.materials,
-      ai: { apiKey: config.aiApiKey, model: config.aiModel, baseUrl: config.aiBaseUrl },
+      repository:assistant,tools,
     });
+    options.onAssistantRuntime?.(runtime);
   }
   // Capture is terminal middleware, so commands and searches precede it.
   registerCaptureHandlers(bot, {

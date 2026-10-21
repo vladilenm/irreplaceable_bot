@@ -27,6 +27,14 @@ describe('runMigrations', () => {
       ORDER BY table_name
     `);
     expect(tables.rows.map((row) => row.table_name)).toEqual([
+      'assistant_actions',
+      'assistant_ai_attempts',
+      'assistant_notices',
+      'assistant_offers',
+      'assistant_preferences',
+      'assistant_requests',
+      'assistant_sessions',
+      'assistant_topic_settings',
       'job_state',
       'material_requests',
       'member_embeddings',
@@ -44,6 +52,9 @@ describe('runMigrations', () => {
       "SELECT extname FROM pg_extension WHERE extname = 'vector'",
     );
     expect(extension.rows).toEqual([{ extname: 'vector' }]);
+    const searchIndex = await pool.query<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE indexname='idx_messages_assistant_search'`);
+    expect(searchIndex.rows[0]?.indexdef).toContain('USING gin');
+    expect(searchIndex.rows[0]?.indexdef).toContain("to_tsvector('russian'::regconfig, text)");
   });
 
   it('serializes concurrent migration runners with an advisory lock', async () => {
@@ -126,7 +137,7 @@ describe('runMigrations', () => {
 
     expect(await runMigrations(pool, POSTGRES_MIGRATIONS.slice(0, 4))).toBe(1);
     expect(await runMigrations(pool, POSTGRES_MIGRATIONS.slice(0, 4))).toBe(0);
-    expect(await runMigrations(pool)).toBe(1);
+    expect(await runMigrations(pool)).toBe(2);
     expect(await runMigrations(pool)).toBe(0);
 
     const materialRequests = await pool.query<{ present: string | null }>(
@@ -136,7 +147,7 @@ describe('runMigrations', () => {
     const versions = await pool.query<{ version: number }>(
       'SELECT version FROM schema_migrations ORDER BY version',
     );
-    expect(versions.rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5]);
+    expect(versions.rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
 
     const existing = await pool.query<{
       message_format: string;

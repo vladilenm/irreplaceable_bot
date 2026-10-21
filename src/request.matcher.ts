@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { LlmSchemaError, requestJson } from './llm.js';
-import type { JsonCompletionRequest, LlmConfig } from './llm.js';
+import type { AiExecutionPolicy, JsonCompletionRequest, LlmConfig } from './llm.js';
 import { logger } from './logger.js';
 import { buildEvidenceOptions } from './member-evidence-options.js';
 import type { EmbeddingProvider } from './members.js';
 import type { MemberRepository } from './members.repository.js';
+import { RUNTIME_DEFAULTS } from './runtime-defaults.js';
 
 const promptUrl = new URL('../prompts/member-matcher.md', import.meta.url);
 const PROMPT = readFileSync(promptUrl, 'utf8');
@@ -28,6 +30,15 @@ export interface PublicMemberMatch {
 export interface MemberMatchOptions {
   requesterTelegramUserId?: string;
   minimumMatches?: 1 | 3;
+  maximumMatches?: 3 | 5;
+  source?: 'web';
+  execution?: AiExecutionPolicy;
+}
+
+export interface DetailedMemberMatch extends PublicMemberMatch {
+  evidenceId: string;
+  contentHash: string;
+  embeddingModel: string;
 }
 
 type RequestJsonFn = <T>(config: LlmConfig, request: JsonCompletionRequest) => Promise<T>;
@@ -40,7 +51,7 @@ type PreparedCandidate = {
 type ValidationResult = {
   schemaValid: boolean;
   modelMatchCount: number;
-  accepted: PublicMemberMatch[];
+  accepted: DetailedMemberMatch[];
   unknownMemberCount: number;
   duplicateMemberCount: number;
   unknownEvidenceCount: number;
@@ -55,6 +66,7 @@ const RETRY_INSTRUCTION = [
 function validateModelMatches(
   raw: unknown,
   prepared: readonly PreparedCandidate[],
+  embeddingModel: string,
 ): ValidationResult {
   const parsed = MemberMatchSchema.safeParse(raw);
   if (!parsed.success) {
@@ -72,7 +84,7 @@ function validateModelMatches(
     candidate,
   ]));
   const seen = new Set<string>();
-  const accepted: PublicMemberMatch[] = [];
+  const accepted: DetailedMemberMatch[] = [];
   let unknownMemberCount = 0;
   let duplicateMemberCount = 0;
   let unknownEvidenceCount = 0;
@@ -100,6 +112,9 @@ function validateModelMatches(
       telegramUsername: candidate.row.member.telegramUsername,
       evidence,
       similarity: candidate.row.similarity,
+      evidenceId: match.evidenceId,
+      contentHash: createHash('sha256').update(candidate.row.member.profileText).digest('hex'),
+      embeddingModel,
     });
   }
   return {
@@ -131,18 +146,26 @@ export class MemberMatcher {
     query: string,
     options: MemberMatchOptions = {},
   ): Promise<PublicMemberMatch[]> {
+    return (await this.matchDetailed(query, options)).map(({ evidenceId: _evidenceId, contentHash: _contentHash, embeddingModel: _embeddingModel, ...match }) => match);
+  }
+
+  async matchDetailed(
+    query: string,
+    options: MemberMatchOptions = {},
+  ): Promise<DetailedMemberMatch[]> {
     const minimumMatches = options.minimumMatches ?? 3;
-    const vectors = await this.deps.embeddings.embed([query]);
+    if (options.execution && Buffer.byteLength(query) > RUNTIME_DEFAULTS.assistant.maxQueryBytes) throw new Error('assistant-query-too-large');
+    const vectors = options.execution
+      ? await this.deps.embeddings.embed([query], options.execution)
+      : await this.deps.embeddings.embed([query]);
     const vector = vectors[0];
     if (!vector || vector.length === 0 || vector.some((value) => !Number.isFinite(value))) {
       throw new Error('Query embedding missing');
     }
-    const shortlist = await this.deps.members.search(
-      vector,
-      this.deps.embeddings.model,
-      20,
-      options.requesterTelegramUserId,
-    );
+    const searchArgs = [vector, this.deps.embeddings.model, 20, options.requesterTelegramUserId] as const;
+    const shortlist = options.source
+      ? await this.deps.members.search(...searchArgs, options.source)
+      : await this.deps.members.search(...searchArgs);
     if (shortlist.length < minimumMatches) {
       logger.info({
         event: 'member-match-rerank',
@@ -160,21 +183,37 @@ export class MemberMatcher {
       return [];
     }
 
+    const terms = query.toLocaleLowerCase('ru').match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+    const evidenceScore = (text: string) => terms.reduce((score, term) => score + (text.toLocaleLowerCase('ru').includes(term) ? 1 : 0), 0);
     const prepared: PreparedCandidate[] = shortlist.map((row) => ({
       row,
-      evidenceOptions: buildEvidenceOptions(row.member.profileText),
+      evidenceOptions: options.execution
+        ? buildEvidenceOptions(row.member.profileText.slice(0, 16_000))
+          .sort((a, b) => evidenceScore(b.text) - evidenceScore(a.text)).slice(0, 12)
+        : buildEvidenceOptions(row.member.profileText),
     }));
+    const serializeCandidates = () => JSON.stringify({
+      query,
+      candidates: prepared.map(({ row, evidenceOptions }) => ({
+        memberId: row.member.memberId,
+        similarity: row.similarity,
+        evidenceOptions,
+      })),
+    });
+    let serialized = serializeCandidates();
+    if (options.execution) {
+      while (Buffer.byteLength(serialized) >= 56 * 1024) {
+        const candidate = [...prepared].sort((a, b) => b.evidenceOptions.length - a.evidenceOptions.length)[0];
+        if (!candidate || candidate.evidenceOptions.length <= 1) throw new Error('assistant-ai-input-too-large');
+        candidate.evidenceOptions.pop();
+        serialized = serializeCandidates();
+      }
+    }
     const request: JsonCompletionRequest = {
       system: PROMPT,
-      user: JSON.stringify({
-        query,
-        candidates: prepared.map(({ row, evidenceOptions }) => ({
-          memberId: row.member.memberId,
-          similarity: row.similarity,
-          evidenceOptions,
-        })),
-      }),
+      user: serialized,
       maxTokens: 1200,
+      ...(options.execution ? { execution: options.execution } : {}),
       schemaName: 'member_matches',
       schema: {
         type: 'object',
@@ -204,16 +243,16 @@ export class MemberMatcher {
           ...request,
           ...(retryInstruction ? { retryInstruction } : {}),
         });
-        return validateModelMatches(raw, prepared);
+        return validateModelMatches(raw, prepared, this.deps.embeddings.model);
       } catch (error: unknown) {
         if (!(error instanceof LlmSchemaError)) throw error;
-        return validateModelMatches(undefined, prepared);
+        return validateModelMatches(undefined, prepared, this.deps.embeddings.model);
       }
     };
 
     let result = await runAttempt();
     let retryUsed = false;
-    if (isStructurallyInvalid(result)) {
+    if (!options.execution && isStructurallyInvalid(result)) {
       retryUsed = true;
       result = await runAttempt(RETRY_INSTRUCTION);
     }
@@ -238,6 +277,6 @@ export class MemberMatcher {
       minimumMatches,
       outcome,
     }, 'Member match rerank complete');
-    return accepted.length >= minimumMatches ? accepted.slice(0, 5) : [];
+    return accepted.length >= minimumMatches ? accepted.slice(0, options.maximumMatches ?? 5) : [];
   }
 }
