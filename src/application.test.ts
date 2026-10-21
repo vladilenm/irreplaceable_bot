@@ -11,6 +11,8 @@ import type { RequestMatchingRuntime } from './request.runtime.js';
 import type { PublicationDispatcher } from './publication-dispatcher.js';
 import type { TelegramTransportRuntime } from './telegram-transport.js';
 import type { DigestImporter } from './digest-importer.js';
+import * as mediaDownloads from './media-download.js';
+import * as telegram from './telegram.js';
 
 function dependencies(
   events: string[],
@@ -252,4 +254,24 @@ it('propagates a safe Telegram transport runtime failure', async () => {
   const running = await startApplication(deps);
   await expect(running.pollingCompleted).rejects.toBe(safeFailure);
   await running.stop();
+});
+
+it('uses the existing Telegram proxy agent for media preparation and supplies it to rich delivery', async () => {
+  const { deps, telegramTransport } = dependencies([]);
+  const agent = {} as never;
+  telegramTransport.clientOptions.baseFetchConfig = { agent };
+  const downloadMedia: mediaDownloads.MediaDownloader = vi.fn();
+  const createDownloader = vi.spyOn(mediaDownloads, 'createMediaDownloader').mockReturnValue(downloadMedia);
+  const send = vi.spyOn(telegram, 'sendRichMessageOnce').mockResolvedValue({
+    ok: true, message: { message_id: 42 } as never, durationMs: 0,
+  });
+  const running = await startApplication(deps);
+  const delivery = vi.mocked(deps.createPublicationDispatcher).mock.calls[0]![0];
+  const params = { chatId: -1, threadId: 1, html: '<p>Test</p>', attemptCount: 3 };
+  await delivery.sendRichMessageOnce(params);
+  expect(createDownloader).toHaveBeenCalledWith({ agent });
+  expect(send).toHaveBeenCalledWith(running.bot.api, params, { downloadMedia });
+  await running.stop();
+  createDownloader.mockRestore();
+  send.mockRestore();
 });

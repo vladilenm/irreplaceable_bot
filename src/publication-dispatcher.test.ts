@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createPublicationDispatcher,
   retryDelayMs,
@@ -57,16 +57,44 @@ const jobs: JobStateRepository = {
 };
 
 beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(now);
   for (const job of Object.values(jobs)) {
     vi.mocked(job).mockReset();
   }
 });
+afterEach(() => { vi.useRealTimers(); });
 
 function sendResult(result: SendMessageOnceResult) {
   return vi.fn(async () => result);
 }
 
 describe('publication dispatcher', () => {
+  it('refreshes leases and retry deadlines after long sequential media deliveries', async () => {
+    const publications = makeRepository(null);
+    vi.mocked(publications.claimDue).mockReset()
+      .mockResolvedValueOnce(claimed({ id: '1', messageFormat: 'rich-html' }))
+      .mockResolvedValueOnce(claimed({ id: '2', messageFormat: 'rich-html' }))
+      .mockResolvedValueOnce(claimed({ id: '3', messageFormat: 'rich-html' }))
+      .mockResolvedValue(null);
+    let sends = 0;
+    const send = vi.fn(async (): Promise<SendMessageOnceResult> => {
+      vi.setSystemTime(new Date(Date.now() + 160_000));
+      if (++sends < 3) return { ok: true, message: { message_id: sends } as never, durationMs: 160_000 };
+      return {
+        ok: false, retryable: true, errorCode: 'telegram-429', retryAfterMs: 17_000,
+        errorMetadata: { errorClass: 'GrammyError', status: 429 }, durationMs: 160_000,
+      };
+    });
+    const dispatcher = createPublicationDispatcher({ publications, jobs, sendMessageOnce: send, sendRichMessageOnce: send });
+    await dispatcher.dispatchDue(now);
+    expect(vi.mocked(publications.claimDue).mock.calls.slice(0, 3).map(([time]) => time.getTime()))
+      .toEqual([0, 160_000, 320_000].map((elapsed) => now.getTime() + elapsed));
+    expect(publications.recordChunkDelivered).toHaveBeenNthCalledWith(1, '1', 0, 1, new Date(now.getTime() + 160_000));
+    expect(publications.recordChunkDelivered).toHaveBeenNthCalledWith(2, '2', 0, 2, new Date(now.getTime() + 320_000));
+    expect(publications.scheduleRetry).toHaveBeenCalledWith('3', new Date(now.getTime() + 497_000), 'telegram-429');
+  });
+
   it('persists a sent chunk then advances digest state only after final delivery', async () => {
     const publications = makeRepository(claimed());
     const send = sendResult({ ok: true, message: { message_id: 501 } as never, durationMs: 10 });
@@ -94,6 +122,7 @@ describe('publication dispatcher', () => {
   it('dispatches persisted rich-html through sendRichMessage and records its message id', async () => {
     const publications = makeRepository(claimed({
       messageFormat: 'rich-html',
+      attemptCount: 3,
       originDigestId: '11111111-1111-4111-8111-111111111111',
       chunk: { chunkIndex: 0, text: '<h1>Digest</h1>' },
     }));
@@ -122,6 +151,7 @@ describe('publication dispatcher', () => {
       threadId: 6359,
       html: '<h1>Digest</h1>',
       pipeline: 'digest',
+      attemptCount: 3,
     });
     expect(publications.recordChunkDelivered).toHaveBeenCalledWith('1', 0, 707, now);
   });

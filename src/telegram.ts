@@ -1,5 +1,7 @@
-import { GrammyError, HttpError, type Api } from 'grammy';
+import { GrammyError, HttpError, InputFile, type Api } from 'grammy';
 import { logger, safeErrorMetadata } from './logger.js';
+import { createMediaDownloader, type MediaDownloader, type MediaDownloadResult } from './media-download.js';
+import { RUNTIME_DEFAULTS } from './runtime-defaults.js';
 import {
   countRichBlocks,
   RICH_MESSAGE_LIMIT_BLOCKS,
@@ -23,6 +25,12 @@ export interface SendRichMessageParams {
   threadId: number;
   html: string;
   pipeline?: SendMessagePipeline;
+  /** Persisted outbox attempt count bounds optional-media retries. */
+  attemptCount?: number;
+}
+
+export interface RichDeliveryDependencies {
+  downloadMedia: MediaDownloader;
 }
 
 export interface TelegramErrorMetadata {
@@ -43,7 +51,7 @@ type SentMessage = Awaited<ReturnType<Api['sendMessage']>>;
 interface RichMessage {
   html: string;
   skip_entity_detection: true;
-  media?: Array<{ id: string; media: { type: 'photo' | 'video'; media: string } }>;
+  media?: Array<{ id: string; media: { type: 'photo' | 'video'; media: InputFile } }>;
 }
 
 type RichRawApi = {
@@ -58,6 +66,13 @@ class RichMessageSizeError extends Error {
   constructor() {
     super('Telegram Rich Message exceeds local limits');
     this.name = 'RichMessageSizeError';
+  }
+}
+
+class MediaPreparationError extends Error {
+  constructor() {
+    super('Optional media is temporarily unavailable');
+    this.name = 'MediaPreparationError';
   }
 }
 
@@ -86,7 +101,11 @@ async function attemptSend(api: Api, params: SendMessageParams): Promise<SentMes
   });
 }
 
-async function attemptSendRich(api: Api, params: SendRichMessageParams): Promise<SentMessage> {
+async function attemptSendRich(
+  api: Api,
+  params: SendRichMessageParams,
+  dependencies: RichDeliveryDependencies,
+): Promise<SentMessage> {
   if (
     [...params.html].length > RICH_MESSAGE_LIMIT_CHARACTERS
     || countRichBlocks(params.html) > RICH_MESSAGE_LIMIT_BLOCKS
@@ -94,7 +113,7 @@ async function attemptSendRich(api: Api, params: SendRichMessageParams): Promise
     throw new RichMessageSizeError();
   }
   const raw = api.raw as unknown as RichRawApi;
-  const richMessage = prepareRichMessage(params.html);
+  const richMessage = await prepareRichMessage(params, dependencies.downloadMedia);
   const send = (rich_message: RichMessage): Promise<SentMessage> => raw.sendRichMessage({
     chat_id: params.chatId,
     message_thread_id: params.threadId,
@@ -108,24 +127,87 @@ async function attemptSendRich(api: Api, params: SendRichMessageParams): Promise
     if (!richMessage.media?.length || !isMediaRejection(cause)) throw cause;
     const html = params.html.replace(/<figure>\s*<(?:img|video)\b[^>]*>(?:<\/video>)?\s*<\/figure>/g, '');
     if (html === params.html) throw cause;
+    logger.warn({
+      event: 'digest-media-fallback', omittedCount: richMessage.media.length,
+      reason: 'telegram-media-rejected',
+    }, 'Rich Message media rejected; attempting text-only fallback');
     return send({ html, skip_entity_detection: true });
   }
 }
 
-function prepareRichMessage(richHtml: string): RichMessage {
+async function prepareRichMessage(params: SendRichMessageParams, downloadMedia: MediaDownloader): Promise<RichMessage> {
+  const richHtml = params.html;
   const entities: Record<string, string> = {
     '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'",
   };
+  const figurePattern = /<figure><(img|video) src="([^"]+)"[^>]*>(?:<\/video>)?<\/figure>/g;
+  const sources = [...richHtml.matchAll(figurePattern)].map((match, index) => ({
+    id: `media_${index}`,
+    type: match[1] === 'img' ? 'photo' as const : 'video' as const,
+    url: match[2]!.replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => entities[entity]!),
+  }));
+  if (sources.length === 0) return { html: richHtml, skip_entity_detection: true };
+  const limits = RUNTIME_DEFAULTS.telegram.media;
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const results: Array<MediaDownloadResult | undefined> = new Array(sources.length);
+  let next = 0;
+  let downloadedBytes = 0;
+  const consumeBytes = (count: number): boolean => {
+    if (controller.signal.aborted || downloadedBytes + count > limits.totalMaxBytes) return false;
+    downloadedBytes += count;
+    return true;
+  };
+  const worker = async (): Promise<void> => {
+    while (!controller.signal.aborted && next < sources.length) {
+      const index = next++;
+      let result: MediaDownloadResult;
+      try {
+        result = await downloadMedia(sources[index]!, { signal: controller.signal, consumeBytes });
+      } catch {
+        result = { ok: false, retryable: true, reason: 'network' };
+      }
+      if (!controller.signal.aborted) results[index] = result;
+    }
+  };
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.all(Array.from({ length: Math.min(limits.concurrency, sources.length) }, worker)),
+      new Promise<void>((resolve) => {
+        timeout = setTimeout(() => { controller.abort(); resolve(); }, limits.preparationTimeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
+  let transientCount = 0;
+  let permanentCount = 0;
+  const failureCounts: Record<string, number> = {};
   const media: NonNullable<RichMessage['media']> = [];
-  // The renderer's escaped figure URLs are the durable representation. Rebuild
-  // the Telegram media registration on every attempt, including after restart.
-  const html = richHtml.replace(/<figure><(img|video) src="([^"]+)"/g, (_match, tag: string, escaped: string) => {
-    const type = tag === 'img' ? 'photo' : 'video';
-    const id = `media_${media.length}`;
-    const url = escaped.replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => entities[entity]!);
-    media.push({ id, media: { type, media: url } });
-    return `<figure><${tag} src="tg://${type}?id=${id}"`;
+  let nextFigure = 0;
+  const html = richHtml.replace(figurePattern, (figure: string) => {
+    const index = nextFigure++;
+    const result = results[index] ?? { ok: false as const, retryable: true, reason: 'timeout' };
+    if (!result.ok) {
+      if (result.retryable) transientCount += 1;
+      else permanentCount += 1;
+      failureCounts[result.reason] = (failureCounts[result.reason] ?? 0) + 1;
+      return '';
+    }
+    const { id, type } = sources[index]!;
+    media.push({ id, media: { type, media: new InputFile(result.data, result.filename) } });
+    return figure.replace(/src="[^"]+"/, `src="tg://${type}?id=${id}"`);
   });
+  logger.info({
+    event: 'digest-media-prepared', requestedCount: sources.length, preparedCount: media.length,
+    omittedCount: sources.length - media.length, transientCount, permanentCount, failureCounts,
+    downloadedBytes, durationMs: Date.now() - startedAt,
+  }, 'Rich Message media preparation finished');
+  if (transientCount > 0 && (params.attemptCount ?? 1) < limits.maxPreparationAttempts) {
+    throw new MediaPreparationError();
+  }
   return { html, ...(media.length > 0 ? { media } : {}), skip_entity_detection: true };
 }
 
@@ -154,6 +236,12 @@ function metadataFor(err: unknown): TelegramErrorMetadata {
 function classifySendError(
   err: unknown,
 ): Omit<Extract<SendMessageOnceResult, { ok: false }>, 'ok' | 'durationMs'> {
+  if (err instanceof MediaPreparationError) {
+    return {
+      errorCode: 'telegram-media-unavailable', retryable: true, retryAfterMs: null,
+      errorMetadata: { errorClass: 'MediaPreparationError' },
+    };
+  }
   if (err instanceof RichMessageSizeError) {
     return {
       errorCode: 'telegram-rich-message-too-large',
@@ -209,12 +297,13 @@ export async function sendMessageOnce(api: Api, params: SendMessageParams): Prom
 export async function sendRichMessageOnce(
   api: Api,
   params: SendRichMessageParams,
+  dependencies: RichDeliveryDependencies = { downloadMedia: createMediaDownloader() },
 ): Promise<SendMessageOnceResult> {
   const startedAt = Date.now();
   try {
     return {
       ok: true,
-      message: await attemptSendRich(api, params),
+      message: await attemptSendRich(api, params, dependencies),
       durationMs: Date.now() - startedAt,
     };
   } catch (cause: unknown) {

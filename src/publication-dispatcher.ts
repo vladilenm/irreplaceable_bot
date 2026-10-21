@@ -50,9 +50,13 @@ export function createPublicationDispatcher(options: PublicationDispatcherOption
   }
 
   async function dispatchDue(now = new Date()): Promise<void> {
+    // Keep explicit cycle dates useful in replay/tests while accounting for time
+    // spent preparing media and sending earlier items in the same batch.
+    const startedAt = Date.now();
+    const currentTime = (): Date => new Date(now.getTime() + Math.max(0, Date.now() - startedAt));
     await options.publications.expireDue(now);
     for (let i = 0; i < batchSize; i++) {
-      const publication = await options.publications.claimDue(now, leaseMs);
+      const publication = await options.publications.claimDue(currentTime(), leaseMs);
       if (!publication) return;
       const result = publication.messageFormat === 'rich-html'
         ? await options.sendRichMessageOnce({
@@ -60,6 +64,7 @@ export function createPublicationDispatcher(options: PublicationDispatcherOption
           threadId: publication.threadId,
           html: publication.chunk.text,
           pipeline: publication.pipeline,
+          attemptCount: publication.attemptCount,
         })
         : await options.sendMessageOnce({
           chatId: publication.targetChatId,
@@ -78,7 +83,7 @@ export function createPublicationDispatcher(options: PublicationDispatcherOption
           publication.id,
           publication.chunk.chunkIndex,
           messageId,
-          now,
+          currentTime(),
         );
         await recordCompletion(completed);
         logger.info(
@@ -107,7 +112,7 @@ export function createPublicationDispatcher(options: PublicationDispatcherOption
         continue;
       }
       const delay = Math.max(retryDelayMs(publication.attemptCount), result.retryAfterMs ?? 0);
-      const retryAt = new Date(now.getTime() + delay);
+      const retryAt = new Date(currentTime().getTime() + delay);
       if (retryAt.getTime() >= publication.expiresAt.getTime()) {
         await options.publications.markExpired(publication.id);
         logger.warn(

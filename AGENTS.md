@@ -55,9 +55,15 @@ merge и явно авторизованного deploy.
 Интеграция editorial publication v4 от 2026-10-13 добавляет совместимый читатель
 `PublishedDigest v3/v4`. V4 рендерится как единая лента `items` с body spans/lists
 и source media; v3 сохраняет прежний формат. Фото/видео сохраняются в существующих
-Rich HTML outbox chunks и регистрируются в Telegram при каждой попытке доставки.
-Окончательный media-related API 400 разрешает один rich text-only fallback;
-transport/429/5xx сохраняют persisted retry. Это локально проверенный код, а не
+Rich HTML outbox chunks. Локальное исправление от 2026-10-21 скачивает доступные
+файлы в ограниченную RAM через тот же Telegram egress и загружает их multipart.
+Неисправный источник исключается отдельно; временные ошибки скачивания откладывают
+первые две outbox-попытки, третья публикует доступные файлы. Подготовка ограничена
+40 секундами, двумя одновременными загрузками и 32 MiB на выпуск; один файл — 10 секундами,
+5 MiB фото или 20 MiB видео. Окончательный media-related API 400 разрешает один
+rich text-only fallback; transport/429/5xx сохраняют persisted retry. События
+`digest-media-prepared` и `digest-media-fallback` содержат счётчики и безопасные
+категории ошибок, без URL и содержимого файлов. Это локально проверенный код, а не
 подтверждение production cutover. До публикации v4 нужны deploy совместимых
 consumers и producer owner migration 002; bot DB schema и env-контракт сохранены.
 

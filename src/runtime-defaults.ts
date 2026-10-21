@@ -14,6 +14,15 @@ export const RUNTIME_DEFAULTS = Object.freeze({
   database: Object.freeze({ poolMax: 5, statementTimeoutMs: 10_000 }),
   telegram: Object.freeze({
     requestTimeoutSeconds: 60,
+    media: Object.freeze({
+      concurrency: 2,
+      downloadTimeoutMs: 10_000,
+      photoMaxBytes: 5 * 1024 * 1024,
+      videoMaxBytes: 20 * 1024 * 1024,
+      preparationTimeoutMs: 40_000,
+      totalMaxBytes: 32 * 1024 * 1024,
+      maxPreparationAttempts: 3,
+    }),
     proxy: Object.freeze({
       binaryPath: '/usr/local/bin/xray',
       socksHost: '127.0.0.1',

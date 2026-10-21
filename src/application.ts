@@ -16,6 +16,7 @@ import type {
   PublicationDispatcherOptions,
 } from './publication-dispatcher.js';
 import type { DigestImporter, DigestImporterOptions } from './digest-importer.js';
+import { createMediaDownloader } from './media-download.js';
 
 export interface PollingHandle {
   started: Promise<void>;
@@ -96,6 +97,7 @@ export async function startApplication(
       );
     }
     telegramTransport = await deps.startTelegramTransport(deps.telegramProxy);
+    const downloadMedia = createMediaDownloader({ agent: telegramTransport.clientOptions.baseFetchConfig?.agent });
     dispatcher = deps.createPublicationDispatcher({
       publications: persistence.publications,
       jobs: persistence.jobs,
@@ -107,7 +109,7 @@ export async function startApplication(
       sendRichMessageOnce: async (params) => {
         if (!bot) throw new Error('Telegram bot is not ready');
         const { sendRichMessageOnce } = await import('./telegram.js');
-        return sendRichMessageOnce(bot.api, params);
+        return sendRichMessageOnce(bot.api, params, { downloadMedia });
       },
     });
     bot = deps.createBot({

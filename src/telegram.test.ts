@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { GrammyError, HttpError, type Api } from 'grammy';
+import { GrammyError, HttpError, InputFile, type Api } from 'grammy';
 
 // Mock Telegram delivery and assert the structured log context.
 
@@ -12,7 +12,8 @@ const { mockSendMessage, mockSendRichMessage } = vi.hoisted(() => ({
 import {
   sendMessageOnce,
   sendMessageWithRetry,
-  sendRichMessageOnce,
+  sendRichMessageOnce as sendRichMessageWithMedia,
+  type SendRichMessageParams,
 } from './telegram.js';
 import { logger } from './logger.js';
 import {
@@ -26,6 +27,13 @@ const api = {
   sendMessage: mockSendMessage,
   raw: { sendRichMessage: mockSendRichMessage },
 } as unknown as Api;
+
+// Delivery tests isolate source acquisition; the downloader has its own bounded-I/O tests.
+function sendRichMessageOnce(client: Api, params: SendRichMessageParams) {
+  return sendRichMessageWithMedia(client, params, {
+    downloadMedia: async () => ({ ok: true, data: Buffer.from('fixture-media'), filename: 'fixture.jpg' }),
+  });
+}
 
 describe('sendMessageWithRetry log shape', () => {
   beforeEach(() => {
@@ -292,8 +300,8 @@ describe('sendRichMessageOnce', () => {
         html: html.replace('https://example.com/1.jpg?x=1&amp;y=2', 'tg://photo?id=media_0')
           .replace('https://example.com/media/2.mp4', 'tg://video?id=media_1'),
         media: [
-          { id: 'media_0', media: { type: 'photo', media: 'https://example.com/1.jpg?x=1&y=2' } },
-          { id: 'media_1', media: { type: 'video', media: 'https://example.com/media/2.mp4' } },
+          { id: 'media_0', media: { type: 'photo', media: expect.any(InputFile) } },
+          { id: 'media_1', media: { type: 'video', media: expect.any(InputFile) } },
         ],
         skip_entity_detection: true,
       },
