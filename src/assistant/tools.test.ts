@@ -28,6 +28,17 @@ it('selects only known materials and renders source-owned metadata and links', a
   expect(h.complete.mock.calls[0]?.[1].execution).toEqual(expect.any(Object));
   expect(h.complete.mock.calls[0]?.[1].user).not.toContain('https://');
 });
+it('distinguishes a downloadable product from training on the same topic and rechecks its link', async () => {
+  const h = setup();
+  const product = { id: 'reels-studio', type: 'product', title: 'Reels Studio', description: 'Студия рилсов', path: '/products/reels-studio' };
+  h.fetchCards.mockResolvedValue([{ ...card, title: 'Урок по Reels Studio' }, product]);
+  h.complete.mockResolvedValue({ ids: ['material:reels-studio'] });
+  const result = await h.tools.run({ ...input, query: 'Где скачать Reels Studio?' });
+  const payload = JSON.parse(h.complete.mock.calls[0]![1].user);
+  expect(payload.sources[1]).toMatchObject({ id: 'material:reels-studio', kind: 'product' });
+  expect(result.html).toContain('https://club.example/products/reels-studio');
+  expect((await h.tools.revalidate(input, result)).status).toBe('ok');
+});
 it('answers exact approved FAQ without AI and refuses unapproved personal entitlement claims', async () => {
   const h = setup();
   h.knowledge.lookup.mockResolvedValue({ id: 'login', question: 'Как войти', answer: 'Откройте платформу.', url: 'https://club.example/login', contentHash: 'hash', validUntil: '2099-01-01T00:00:00Z' });

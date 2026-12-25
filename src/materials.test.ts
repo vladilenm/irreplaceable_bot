@@ -36,6 +36,14 @@ describe('material catalogue client', () => {
       [{...cards[0],body:'private text'}],
     ]) await expect(fetchMaterials(service, vi.fn().mockResolvedValue(response(materials)))).rejects.toThrow();
   });
+  it('accepts products alongside lessons and quests only at their canonical product paths', async () => {
+    const product = { id: 'second-brain', type: 'product', title: 'Second Brain', description: 'Второй мозг', path: '/products/second-brain' };
+    const catalogue = [...cards, { ...cards[0], type: 'quest', id: 'practice', path: '/lesson/practice' }, product];
+    expect(await fetchMaterials(service, async () => response(catalogue))).toEqual(catalogue);
+    for (const path of ['/lesson/second-brain', '/products/other', '/api/products/second-brain/download']) {
+      await expect(fetchMaterials(service, async () => response([{ ...product, path }]))).rejects.toThrow();
+    }
+  });
   it('rejects oversized, unavailable and malformed responses instead of inventing an empty catalogue', async () => {
     for (const value of [
       new Response('x'.repeat(128*1024+1)),

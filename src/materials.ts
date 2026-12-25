@@ -7,12 +7,13 @@ const limits = RUNTIME_DEFAULTS.materials;
 export interface MaterialsConfig { url: string; token: string }
 const cardSchema = z.object({
   id: z.string().regex(/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/).max(100),
-  type: z.enum(['lesson', 'quest', 'concept', 'prompt', 'service', 'article', 'video', 'live']),
+  type: z.enum(['lesson', 'quest', 'concept', 'prompt', 'service', 'article', 'video', 'live', 'product']),
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().min(1).max(600),
   path: z.string().max(120),
 }).strict().refine(card => {
-  const root = card.type === 'concept' ? 'concepts'
+  const root = card.type === 'product' ? 'products'
+    : card.type === 'concept' ? 'concepts'
     : card.type === 'lesson' || card.type === 'quest' ? 'lesson' : 'library';
   return card.path === `/${root}/${card.id}`;
 });
